@@ -17,6 +17,38 @@
 
 ---
 
+## WebUI Preview
+
+### Desktop Management Console (`http://mwrt.me`)
+
+<p align="center">
+  <img src="./docs/images/pc-overview.png" width="100%" alt="Mwrt Desktop WebUI — Dawn Frosted-Glass Overview" />
+</p>
+<p align="center">
+  <img src="./docs/images/pc-modem-night.png" width="100%" alt="Mwrt Desktop WebUI — Night Dark-Glass 5G Baseband Overview" />
+</p>
+
+### Mobile Touch Console (`http://mwrt.me/u60/`)
+
+<table>
+  <tr>
+    <td width="33.3%" align="center">
+      <img src="./docs/images/mobile-home.png" width="100%" alt="Mobile Overview — 5G-A 3CC & IPA Offload" /><br />
+      <sub><b>Overview · 5G-A 3CC & IPA Offload</b></sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="./docs/images/mobile-signaling.png" width="100%" alt="Mobile 3GPP RRC/NAS Live Signaling" /><br />
+      <sub><b>3GPP RRC / NAS Live Signaling</b></sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="./docs/images/mobile-wifi7-night.png" width="100%" alt="Mobile Wi-Fi 7 320 MHz & MLO Night Theme" /><br />
+      <sub><b>Wi-Fi 7 · 6 GHz 320 MHz & MLO</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Key Highlights
 
 - **Mainline Linux `7.3.9` + OpenWrt `25.12.6`**: Custom `SDX75` device tree (`sdx75-zte-mu5250.dts`), PCIe Gen3, MPSS remoteproc, Type-C USB 3.1 dual-role (`CDC-NCM` LAN / USB host tethering / **18W OTG reverse fast charging**), unplugged `s2idle` deep sleep, and QMI baseband thermal throttling.

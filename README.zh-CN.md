@@ -17,6 +17,38 @@
 
 ---
 
+## 管理后台预览
+
+### 桌面端管理后台 (`http://mwrt.me`)
+
+<p align="center">
+  <img src="./docs/images/pc-overview.png" width="100%" alt="Mwrt 桌面端管理后台 — 晨曦轻拟物玻璃概览" />
+</p>
+<p align="center">
+  <img src="./docs/images/pc-modem-night.png" width="100%" alt="Mwrt 桌面端管理后台 — 夜幕暗色 5G 基带状态总览" />
+</p>
+
+### 手机端触屏控制台 (`http://mwrt.me/u60/`)
+
+<table>
+  <tr>
+    <td width="33.3%" align="center">
+      <img src="./docs/images/mobile-home.png" width="100%" alt="手机端概览 — 5G-A 三载波与 IPA 硬件卸载" /><br />
+      <sub><b>概览 · 5G-A 三载波与 IPA 硬件直通</b></sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="./docs/images/mobile-signaling.png" width="100%" alt="手机端 3GPP RRC/NAS 实时信令解码" /><br />
+      <sub><b>3GPP 空口 RRC / NAS 实时信令</b></sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="./docs/images/mobile-wifi7-night.png" width="100%" alt="手机端 Wi-Fi 7 320 MHz 与夜幕暗色主题" /><br />
+      <sub><b>Wi-Fi 7 · 6 GHz 320 MHz 与 MLO</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 核心特性
 
 - **主线 Linux `7.3.9` + OpenWrt `25.12.6`**：完整适配 `SDX75` 设备树、PCIe Gen3、MPSS 远端处理器、Type-C USB 3.1 双角色（`CDC-NCM` 网卡 / 外接网卡 / 18W 反向快充）、`s2idle` 离电深度睡眠与基带温控策略。
