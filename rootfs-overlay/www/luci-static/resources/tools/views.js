@@ -89,7 +89,7 @@ var CBILogreadBox = function(logtag, name) {
 						if (hideRoutine && isZteRoutine)
 							continue;
 						const time = new Date(entry?.time);
-						const datestr = dateObj.format(time);
+						const datestr = dateObj.format(time).replace(/(GMT[+-]\d+)(?=\d)/, '$1 ');
 						const facIdx = Math.floor((entry?.priority ?? 0) / 8);
 						let sevIdx = (entry?.priority ?? 0) % 8;
 						if (facIdx === 0 && sevIdx === 0 && isZteRoutine)
@@ -176,7 +176,7 @@ var CBILogreadBox = function(logtag, name) {
 			const hideZteToggle = E('input', { 'id': 'hideZteRoutineSyslog', 'type': 'checkbox', 'class': 'cbi-input-checkbox', 'checked': 'checked' });
 			const filterTextInvert = E('input', { 'id': 'invertLogTextSearch', 'type': 'checkbox', 'class': 'cbi-input-checkbox' });
 			const filterTextInput = E('input', { 'id': 'logTextFilter', 'class': 'cbi-input-text' });
-			const filterMaxRows = E('input', { 'id': 'logMaxRows', 'type': 'number', 'class': 'cbi-input' });
+			const filterMaxRows = E('input', { 'id': 'logMaxRows', 'type': 'number', 'min': '1', 'placeholder': '1000', 'class': 'cbi-input-text' });
 
 			function handleLogFilterChange() {
 				self.logFacilityFilter = facilitySelect.value;
