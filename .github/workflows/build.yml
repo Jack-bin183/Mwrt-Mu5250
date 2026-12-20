@@ -1,0 +1,146 @@
+name: Build Mwrt U60 Pro Firmware
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Compile Mwrt 7.3.9 + OpenWrt 25.12.6 (aarch64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      JOBS: 4
+    steps:
+      - name: Checkout Mwrt source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify firmware secrets are configured
+        env:
+          FW_REPO: ${{ secrets.FW_REPO }}
+          FW_REPO_TOKEN: ${{ secrets.FW_REPO_TOKEN }}
+        run: |
+          if [ -z "$FW_REPO" ] || [ -z "$FW_REPO_TOKEN" ]; then
+            echo "::error::缺少 Repository secrets FW_REPO / FW_REPO_TOKEN。先把 u60-fw.tar.gz 上传到一个私有仓库，再在本仓库 Settings → Secrets 里添加这两个 Secret。"
+            exit 1
+          fi
+          echo "Factory firmware repo: $FW_REPO"
+
+      - name: Checkout private factory-firmware repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.FW_REPO }}
+          token: ${{ secrets.FW_REPO_TOKEN }}
+          path: stock-fw
+          persist-credentials: false
+
+      - name: Free disk space and choose build volume
+        run: |
+          # 删除本次构建用不到的预装 SDK / 工具链（约 25-30 GB）
+          sudo rm -rf /usr/local/lib/android \
+                      /usr/share/dotnet \
+                      /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost \
+                      /usr/share/swift \
+                      /opt/az \
+                      /usr/share/miniconda \
+                      /usr/local/share/vcpkg/downloads \
+                      /usr/local/share/chromium \
+                      /opt/google/chrome \
+                      /opt/microsoft/msedge \
+                      /usr/share/java || true
+          sudo apt-get -y autoremove --purge >/dev/null 2>&1 || true
+          df -h / /mnt 2>/dev/null || true
+
+          # 把 OpenWrt / 内核源码树放到剩余空间最大的分区上
+          best=/; best_kb=0
+          for m in / /mnt; do
+            [ -d "$m" ] || continue
+            touch "$m/.u60-write-test" 2>/dev/null || continue
+            rm -f "$m/.u60-write-test"
+            kb=$(df --output=avail -k "$m" | tail -1 | tr -d ' ')
+            if [ -n "$kb" ] && [ "$kb" -gt "$best_kb" ]; then best=$m; best_kb=$kb; fi
+          done
+          echo "Build volume: $best (~$((best_kb / 1024 / 1024)) GB free)"
+          if [ "$best_kb" -lt 30000000 ]; then
+            echo "::warning title=磁盘空间偏小::仅剩约 $((best_kb / 1024 / 1024)) GB，完整构建可能需要 25-40 GB；若报 No space left on device 请清理更多空间。"
+          fi
+          echo "WORK_DIR=$best/u60-build/work"      >> "$GITHUB_ENV"
+          echo "DL_DIR=$best/u60-build/dl"          >> "$GITHUB_ENV"
+          echo "LINUX_SRC=$best/u60-build/linux-7.3.9" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential clang lld llvm flex bison gawk gettext bc help2man intltool \
+            git curl wget rsync unzip xz-utils file python3 python3-distutils-extra \
+            python3-setuptools libncurses-dev libssl-dev zlib1g-dev swig golang-go
+
+      - name: Import factory WCN7850 firmware from own device
+        run: |
+          ls -lh stock-fw/
+          ./scripts/extract-stock-firmware.sh --from-archive stock-fw/u60-fw.tar.gz
+          echo "--- kernel-7.3.9/fw/ath12k/WCN7850/hw2.0 ---"
+          ls -l kernel-7.3.9/fw/ath12k/WCN7850/hw2.0/
+          echo "--- kernel-7.3.9/fw_raw ---"
+          ls -l kernel-7.3.9/fw_raw/
+
+      - name: Build everything (takes 3-5 hours)
+        run: |
+          ./scripts/build-from-source.sh 2>&1 | tee build.log
+
+      - name: Show log tail on failure
+        if: failure() || cancelled()
+        run: tail -n 300 build.log || true
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### 构建产物"
+            echo '```'
+            ls -lh release/
+            cat release/*.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh release/ kernel-7.3.9/mwrt-7.3.9-boot.img
+
+      - name: Upload installer bundle
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mwrt-u60pro-7.3.9-installer-run${{ github.run_number }}
+          path: |
+            release/u60-install.sh
+            release/mwrt-u60pro-7.3.9-installer.tar.gz
+            release/mwrt-u60pro-7.3.9-installer.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Upload extra outputs (boot.img, daemons, raw rootfs)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mwrt-u60pro-7.3.9-extra-run${{ github.run_number }}
+          path: |
+            kernel-7.3.9/mwrt-7.3.9-boot.img
+            bin/*
+            build/openwrt-25.12.6-stage5-raw-rootfs.tar.gz
+          if-no-files-found: ignore
+
+      - name: Upload build log on failure
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-run${{ github.run_number }}
+          path: build.log
+          if-no-files-found: ignore
