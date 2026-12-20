@@ -8,7 +8,7 @@
   let token = sessionStorage.getItem('u60_token') || localStorage.getItem('u60_token') || '';
   let curTab = 'home';
   let cellSub = 'sig';   // sig | nbr | lock | imei (default shows live signaling analysis)
-  let hubSub = 'voice';  // voice | sms | oc
+  let hubSub = 'voice';  // voice | sms
   let nbrStreaming = true;
   let nbrFilter = 'all'; // all | inter | intra
   let nbrHoldUntil = 0;
@@ -38,7 +38,6 @@
   let nbrPollBusy = false;
   let state = null;
   let nbrData = null;
-  let ocData = null;
   let smsData = null;
   let barkData = null;
   let smsSelKey = null;
@@ -215,7 +214,9 @@
     if (voiceAudio.ulCtx) {
       const uctx = voiceAudio.ulCtx;
       voiceAudio.ulCtx = null;
-      try { uctx.close(); } catch (e) {}
+      if (uctx !== voiceAudio.ctx) {
+        try { uctx.close(); } catch (e) {}
+      }
     }
     if (voiceAudio.workletUrl) {
       try { URL.revokeObjectURL(voiceAudio.workletUrl); } catch (e) {}
@@ -294,6 +295,129 @@
     voiceAudio.posFrac = pos - input.length;
   }
 
+  let appAudioGestureBound = false;
+
+  function logAppVoiceClient(tag, extra) {
+    try {
+      const c = voiceAudio.ctx;
+      const info = Object.assign({
+        ver: 'u60-mobile-v3',
+        tag,
+        t: new Date().toISOString(),
+        proto: location.protocol,
+        sec: !!window.isSecureContext,
+        ctxState: c ? c.state : 'none',
+        sr: c ? (c.sampleRate || 0) : 0,
+        ct: c ? Math.round((c.currentTime || 0) * 1000) / 1000 : 0,
+        dlMode: voiceAudio.dlMode || '',
+        spkReady: !!voiceAudio.spkReady,
+        micReady: !!voiceAudio.micReady,
+        ua: navigator.userAgent || ''
+      }, extra || {});
+      api('voice_client_log', { msg: JSON.stringify(info) }).catch(() => {});
+    } catch (e) {}
+  }
+
+  function ensureAppAudioGestureUnlock() {
+    if (appAudioGestureBound) return;
+    appAudioGestureBound = true;
+    const onGesture = () => {
+      const c = voiceAudio.ctx;
+      if (voiceAudio.active && c && c.state !== 'running' && c.state !== 'closed') {
+        try {
+          const b = c.createBuffer(1, 1, c.sampleRate || 48000);
+          const s = c.createBufferSource();
+          s.buffer = b;
+          s.connect(c.destination);
+          if (s.start) s.start(0);
+        } catch (e0) {}
+        try {
+          if (c.resume) c.resume().catch(() => {});
+        } catch (e1) {}
+      }
+      if (voiceAudio.active && voiceAudio.dlAudioEl && voiceAudio.dlAudioEl.paused) {
+        try { voiceAudio.dlAudioEl.play().catch(() => {}); } catch (e2) {}
+      }
+    };
+    ['pointerdown', 'touchend', 'mousedown', 'keydown'].forEach((evName) => {
+      window.addEventListener(evName, onGesture, { capture: true, passive: true });
+    });
+  }
+
+  function bindAppCtxAutoResume(ctx) {
+    if (!ctx || ctx.__u60AutoResume) return;
+    ctx.__u60AutoResume = true;
+    ctx.onstatechange = () => {
+      if (voiceAudio.active && ctx.state !== 'running' && ctx.state !== 'closed' && ctx.resume) {
+        try { ctx.resume().catch(() => {}); } catch (e) {}
+      }
+    };
+  }
+
+  function resumeAppCtxWithTimeout(ctx, ms) {
+    if (!ctx) return Promise.resolve(false);
+    if (ctx.state === 'running') return Promise.resolve(true);
+    if (typeof ctx.resume !== 'function') return Promise.resolve(ctx.state === 'running');
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) { done = true; resolve(ctx.state === 'running'); }
+      }, ms || 400);
+      try {
+        ctx.resume().then(
+          () => { if (!done) { done = true; clearTimeout(timer); resolve(ctx.state === 'running'); } },
+          () => { if (!done) { done = true; clearTimeout(timer); resolve(false); } }
+        );
+      } catch (e) {
+        if (!done) { done = true; clearTimeout(timer); resolve(false); }
+      }
+    });
+  }
+
+  function unlockAppDownlinkCtxSync() {
+    ensureAppAudioGestureUnlock();
+    if (voiceAudio.ctx && voiceAudio.ctx.state !== 'closed') {
+      bindAppCtxAutoResume(voiceAudio.ctx);
+      try {
+        const tb0 = voiceAudio.ctx.createBuffer(1, 1, voiceAudio.ctx.sampleRate || 48000);
+        const ts0 = voiceAudio.ctx.createBufferSource();
+        ts0.buffer = tb0;
+        ts0.connect(voiceAudio.ctx.destination);
+        if (ts0.start) ts0.start(0);
+      } catch (e0) {}
+      try {
+        if (voiceAudio.ctx.state !== 'running' && voiceAudio.ctx.resume) {
+          voiceAudio.ctx.resume().catch(() => {});
+        }
+      } catch (e1) {}
+      voiceAudio.dlMode = 'webaudio';
+      voiceAudio.spkReady = true;
+      return true;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (typeof AC !== 'function') return false;
+    let ctx = null;
+    try {
+      ctx = new AC();
+      bindAppCtxAutoResume(ctx);
+      const tbuf = ctx.createBuffer(1, 1, ctx.sampleRate || 48000);
+      const tsrc = ctx.createBufferSource();
+      tsrc.buffer = tbuf;
+      tsrc.connect(ctx.destination);
+      if (tsrc.start) tsrc.start(0);
+      if (ctx.state !== 'running' && ctx.resume) {
+        ctx.resume().catch(() => {});
+      }
+      voiceAudio.ctx = ctx;
+      voiceAudio.dlMode = 'webaudio';
+      voiceAudio.spkReady = true;
+      return true;
+    } catch (e) {
+      if (ctx) { try { ctx.close(); } catch (ce) {} }
+      return false;
+    }
+  }
+
   function activateAppMstgDownlink() {
     const cleanWin = getCleanMediaRealm();
     const MSTG = (cleanWin && cleanWin.MediaStreamTrackGenerator) || window.MediaStreamTrackGenerator;
@@ -330,13 +454,14 @@
     let ctx = null;
     try {
       ctx = new AC();
-      const tb = ctx.createBuffer(1, 1, 16000);
+      bindAppCtxAutoResume(ctx);
+      const tb = ctx.createBuffer(1, 1, ctx.sampleRate || 48000);
       const ts = ctx.createBufferSource();
       ts.buffer = tb;
       ts.connect(ctx.destination);
-      ts.disconnect();
-      if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
-      if (ctx.state === 'running') {
+      if (ts.start) ts.start(0);
+      const ok = await resumeAppCtxWithTimeout(ctx, 400);
+      if (ok || win === window) {
         voiceAudio.ctx = ctx;
         voiceAudio.dlMode = 'webaudio';
         voiceAudio.spkReady = true;
@@ -351,9 +476,9 @@
   }
 
   async function initAppDownlink() {
-    const cleanWin = getCleanMediaRealm();
-    if (await tryAppRealmDownlinkCtx(cleanWin)) return true;
+    if (unlockAppDownlinkCtxSync()) return true;
     if (await tryAppRealmDownlinkCtx(window)) return true;
+    if (await tryAppRealmDownlinkCtx(getCleanMediaRealm())) return true;
     if (activateAppMstgDownlink()) return true;
     return false;
   }
@@ -389,30 +514,57 @@
             () => { try { ad.close(); } catch (e) {} }
           );
         }
+        voiceAudio.dlPlayed = (voiceAudio.dlPlayed || 0) + 1;
         return;
       } catch (e) {}
     }
 
-    if (!voiceAudio.ctx) {
+    const curCtx = voiceAudio.ctx;
+    if (!curCtx) {
       if (activateAppMstgDownlink()) playAppDownlinkPcm16(pcm16);
       return;
     }
     try {
-      if (voiceAudio.ctx.state === 'suspended') voiceAudio.ctx.resume().catch(() => {});
-      const abuf = voiceAudio.ctx.createBuffer(1, pcm16.length, 16000);
-      const ch = abuf.getChannelData(0);
-      for (let i = 0; i < pcm16.length; i++) ch[i] = pcm16[i] / 32768.0;
-      const now = voiceAudio.ctx.currentTime;
-      if (voiceAudio.nextPlayTime < now || voiceAudio.nextPlayTime > now + 0.18) {
-        voiceAudio.nextPlayTime = now + 0.035;
+      // Mobile Safari WebKit transitions AudioContext to 'interrupted' (not just 'suspended') during VPIO mic activation!
+      if (curCtx.state !== 'running' && curCtx.state !== 'closed' && curCtx.resume) {
+        curCtx.resume().catch(() => {});
       }
-      const bsrc = voiceAudio.ctx.createBufferSource();
+      const outRate = curCtx.sampleRate || 48000;
+      const gainMul = 1.28;
+      let abuf;
+      if (outRate === 16000) {
+        abuf = curCtx.createBuffer(1, pcm16.length, 16000);
+        const ch0 = abuf.getChannelData(0);
+        for (let i = 0; i < pcm16.length; i++) {
+          const v0 = (pcm16[i] / 32768.0) * gainMul;
+          ch0[i] = v0 > 1.0 ? 1.0 : (v0 < -1.0 ? -1.0 : v0);
+        }
+      } else {
+        const ratio = outRate / 16000.0;
+        const outLen = Math.max(1, Math.round(pcm16.length * ratio));
+        abuf = curCtx.createBuffer(1, outLen, outRate);
+        const ch = abuf.getChannelData(0);
+        const maxIdx = pcm16.length - 1;
+        for (let j = 0; j < outLen; j++) {
+          const srcPos = j / ratio;
+          const i0 = Math.floor(srcPos);
+          const i1 = i0 < maxIdx ? (i0 + 1) : maxIdx;
+          const frac = srcPos - i0;
+          const s = (((1.0 - frac) * pcm16[i0] + frac * pcm16[i1]) / 32768.0) * gainMul;
+          ch[j] = s > 1.0 ? 1.0 : (s < -1.0 ? -1.0 : s);
+        }
+      }
+      const now = curCtx.currentTime;
+      if (voiceAudio.nextPlayTime < now || voiceAudio.nextPlayTime > now + 0.22) {
+        voiceAudio.nextPlayTime = now + 0.04;
+      }
+      const bsrc = curCtx.createBufferSource();
       bsrc.buffer = abuf;
       try {
-        bsrc.connect(voiceAudio.dlMode === 'webaudio-msd' && voiceAudio.dlDestNode ? voiceAudio.dlDestNode : voiceAudio.ctx.destination);
+        bsrc.connect(voiceAudio.dlMode === 'webaudio-msd' && voiceAudio.dlDestNode ? voiceAudio.dlDestNode : curCtx.destination);
       } catch (connErr) {
-        if (String(connErr && connErr.message || '').includes('call stack') && activateAppMstgDownlink()) {
-          try { voiceAudio.ctx.close(); } catch (ce) {}
+        if (String((connErr && connErr.message) || '').includes('call stack') && activateAppMstgDownlink()) {
+          try { curCtx.close(); } catch (ce) {}
           voiceAudio.ctx = null;
           playAppDownlinkPcm16(pcm16);
           return;
@@ -420,7 +572,26 @@
       }
       bsrc.start(voiceAudio.nextPlayTime);
       voiceAudio.nextPlayTime += abuf.duration;
-    } catch (e2) {}
+      voiceAudio.dlPlayed = (voiceAudio.dlPlayed || 0) + 1;
+    } catch (e2) {
+      voiceAudio.lastDlErr = String((e2 && e2.message) || e2);
+    }
+  }
+
+  function playAppSpeakerTestTone() {
+    unlockAppDownlinkCtxSync();
+    const total = Math.round(16000 * 0.36);
+    const pcm = new Int16Array(total);
+    const half = Math.floor(total / 2);
+    for (let i = 0; i < total; i++) {
+      const freq = i < half ? 523.25 : 659.25;
+      const local = i < half ? (i / half) : ((i - half) / (total - half));
+      const env = Math.sin(Math.PI * Math.min(1, local * 6)) * (1 - 0.55 * local);
+      pcm[i] = Math.round(Math.sin((2 * Math.PI * freq * i) / 16000) * 11000 * Math.max(0.15, env));
+    }
+    playAppDownlinkPcm16(pcm);
+    logAppVoiceClient('spk-test', {});
+    toast('已播放扬声器测试提示音');
   }
 
   async function acquireAppMicStream() {
@@ -449,18 +620,21 @@
 
     let lastErr = null;
     const attempts = [
-      { iframe: true, fn: () => tryModern(cleanWin) },
-      { iframe: true, fn: () => tryLegacy(cleanWin) },
+      { iframe: false, fn: () => tryModern(window) },
       { iframe: false, fn: () => tryLegacy(window) },
-      { iframe: false, fn: () => tryModern(window) }
+      { iframe: true,  fn: () => tryModern(cleanWin) },
+      { iframe: true,  fn: () => tryLegacy(cleanWin) }
     ];
     for (const item of attempts) {
       try {
         return await item.fn();
       } catch (err) {
         lastErr = err;
+        const nm = String((err && err.name) || '');
+        if (nm === 'NotAllowedError' || nm === 'PermissionDeniedError' || nm === 'NotFoundError') {
+          throw err;
+        }
         if (item.iframe || isStack(err) || (err && err.message === 'NO_API')) continue;
-        throw err;
       }
     }
     throw (lastErr || new Error('无法获取麦克风音轨'));
@@ -468,14 +642,14 @@
 
   function tryAppRealmWebAudioCapture(win, stream) {
     return new Promise((resolve, reject) => {
+      const sharedMainCtx = !!(win === window && voiceAudio.ctx && voiceAudio.ctx.state !== 'closed');
       const AC = win && (win.AudioContext || win.webkitAudioContext);
-      if (typeof AC !== 'function') return reject(new Error('NO_AC'));
+      if (!sharedMainCtx && typeof AC !== 'function') return reject(new Error('NO_AC'));
       let uctx = null;
-      try { uctx = new AC(); } catch (e) { return reject(e); }
-      const cleanup = () => { if (uctx) { try { uctx.close(); } catch (ce) {} uctx = null; } };
+      try { uctx = sharedMainCtx ? voiceAudio.ctx : new AC(); } catch (e) { return reject(e); }
+      const cleanup = () => { if (uctx && !sharedMainCtx) { try { uctx.close(); } catch (ce) {} } uctx = null; };
 
-      const rp = (uctx.state === 'suspended' && uctx.resume) ? uctx.resume() : Promise.resolve();
-      rp.then(() => {
+      resumeAppCtxWithTimeout(uctx, 450).then(() => {
         if (!uctx || uctx.state !== 'running') { cleanup(); return reject(new Error('SUSPENDED')); }
         let src = null;
         try { src = uctx.createMediaStreamSource(stream); } catch (se) { cleanup(); return reject(se); }
@@ -660,31 +834,37 @@
   }
 
   function startWebVoiceAudio() {
-    if (voiceAudio.active && voiceAudio.ws && voiceAudio.ws.readyState <= 1 && voiceAudio.micReady) {
-      return Promise.resolve(true);
+    // Synchronously unlock iOS/Android WebKit AudioContext on line 1 BEFORE any await!
+    const syncSpkOk = unlockAppDownlinkCtxSync();
+    if (voiceAudio.active && voiceAudio.ws && voiceAudio.ws.readyState <= 1) {
+      if (voiceAudio.micReady || !window.isSecureContext) {
+        return Promise.resolve(true);
+      }
     }
     if (voiceAudioStartingPromise) return voiceAudioStartingPromise;
     voiceAudioStartingPromise = (async () => {
-      if (!window.isSecureContext) {
-        toast('浏览器音频需要 HTTPS 安全上下文，请点上方「切换至 HTTPS」按钮', true);
-        return false;
-      }
       const mySession = ++voiceAudioSessionId;
       try {
-        if (!voiceData || !voiceData.ws_token) {
+        let wsTok = (voiceData && voiceData.ws_token) || token || '';
+        if (!wsTok) {
           const vr = await api('voice_status').catch(() => null);
           if (vr) applyFreshVoiceData(vr);
+          wsTok = (voiceData && voiceData.ws_token) || token || '';
         }
         if (mySession !== voiceAudioSessionId) return false;
-        const wsTok = (voiceData && voiceData.ws_token) || token || '';
         const cleanWin = getCleanMediaRealm();
 
-        // 1. Connect WebSocket + Speaker Downlink immediately
+        // 1. Connect WebSocket + Speaker Downlink immediately (works on BOTH HTTP :8443 and HTTPS :443!)
+        if (!syncSpkOk) await initAppDownlink();
+        if (mySession !== voiceAudioSessionId) return false;
+
         if (!voiceAudio.ws || voiceAudio.ws.readyState > 1) {
           const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-          const wsHost = (location.hostname === 'localhost' || location.hostname === '[::1]') ? '127.0.0.1' : location.hostname;
+          const rawHost = location.hostname || '192.168.0.1';
+          let wsHost = (rawHost === 'localhost' || rawHost === '[::1]' || rawHost === '::1') ? '127.0.0.1' : rawHost;
+          if (wsHost.indexOf(':') >= 0 && wsHost.charAt(0) !== '[') wsHost = '[' + wsHost + ']';
           const hostPort = location.protocol === 'https:' ? location.host : (wsHost + ':8443');
-          const wsUrl = `${proto}//${hostPort}/ws-voice?token=${encodeURIComponent(wsTok)}`;
+          const wsUrl = `${proto}//${hostPort}/ws-voice${wsTok ? ('?token=' + encodeURIComponent(wsTok)) : ''}`;
           const ws = new window.WebSocket(wsUrl);
           ws.binaryType = 'arraybuffer';
 
@@ -693,8 +873,12 @@
           voiceAudio.active = true;
           voiceAudio.sawInCall = ['incoming', 'dialing', 'alerting', 'active', 'holding'].includes(curSt);
           voiceAudio.nextPlayTime = 0;
+          voiceAudio.dlFrames = 0;
+          voiceAudio.dlPlayed = 0;
+          voiceAudio.lastDlErr = '';
           voiceAudio.ulPos = 0;
           voiceAudio.posFrac = 0;
+          logAppVoiceClient('ws-open-init', {});
 
           if (voiceAudio.pingTimer) clearInterval(voiceAudio.pingTimer);
           voiceAudio.pingTimer = setInterval(() => {
@@ -705,7 +889,16 @@
 
           const onAppBinaryPcm = (ab) => {
             if (!ab || typeof ab.byteLength !== 'number' || ab.byteLength < 2) return;
-            playAppDownlinkPcm16(new Int16Array(ab));
+            voiceAudio.dlFrames = (voiceAudio.dlFrames || 0) + 1;
+            const pcm16 = new Int16Array(ab);
+            playAppDownlinkPcm16(pcm16);
+            if (voiceAudio.dlFrames === 25) {
+              logAppVoiceClient('dl-25', {
+                dlFrames: voiceAudio.dlFrames,
+                dlPlayed: voiceAudio.dlPlayed || 0,
+                lastDlErr: voiceAudio.lastDlErr || ''
+              });
+            }
           };
 
           ws.onmessage = (ev) => {
@@ -737,11 +930,21 @@
           ws.onerror = () => {
             toast('网页语音通道连接异常', true);
           };
-
-          await initAppDownlink();
         }
 
-        if (mySession !== voiceAudioSessionId) return false;
+        // On HTTP (!isSecureContext), 16 kHz speaker downlink + DTMF keypad work natively; only microphone requires HTTPS.
+        if (!window.isSecureContext) {
+          voiceAudio.micReady = false;
+          logAppVoiceClient('http-spk-ready', {});
+          try { if (curTab === 'hub' && hubSub === 'voice' && !isVmAudioPlaying()) renderHub(); } catch (re0) {}
+          try { updateCallFloat(); } catch (ue0) {}
+          if (voiceAudio.spkReady) {
+            toast('扬声器通话收听已接通（如需开启手机麦克风对讲请点上方切换 HTTPS）');
+            return true;
+          }
+          toast('无法初始化手机扬声器，请点击上方「切换至 HTTPS」重试', true);
+          return false;
+        }
 
         // 2. Clean up any pre-existing mic/uplink state before opening Microphone + 16 kHz Uplink
         cleanupVoiceUplink();
@@ -752,22 +955,32 @@
           return false;
         }
         voiceAudio.micStream = stream;
+        // Mobile Safari VPIO switches AudioContext to 'interrupted' on getUserMedia — resume immediately!
+        if (voiceAudio.ctx && voiceAudio.ctx.state !== 'running' && voiceAudio.ctx.resume) {
+          try { voiceAudio.ctx.resume().catch(() => {}); } catch (reVpio) {}
+        }
+        logAppVoiceClient('mic-stream-ok', {});
 
         try {
-          await tryAppRealmWebAudioCapture(cleanWin, stream);
+          await tryAppRealmWebAudioCapture(window, stream);
         } catch (e1) {
           try {
-            await tryAppRealmWebAudioCapture(window, stream);
+            await tryAppRealmWebAudioCapture(cleanWin, stream);
           } catch (e2) {
             await tryAppWebmRecorderCapture(stream);
           }
         }
 
+        if (voiceAudio.ctx && voiceAudio.ctx.state !== 'running' && voiceAudio.ctx.resume) {
+          try { voiceAudio.ctx.resume().catch(() => {}); } catch (rePost) {}
+        }
+        logAppVoiceClient('audio-all-ready', {});
         try { if (curTab === 'hub' && hubSub === 'voice' && !isVmAudioPlaying()) renderHub(); } catch (re) {}
         try { updateCallFloat(); } catch (ue) {}
         return true;
       } catch (err) {
         console.error('[u60-voice-app] mic error:', err);
+        logAppVoiceClient('mic-error', { err: String((err && err.message) || err) });
         if (mySession !== voiceAudioSessionId) return false;
         if (voiceAudio.ulFrames > 0 || voiceAudio.micReady) {
           voiceAudio.micReady = true;
@@ -910,7 +1123,7 @@
 
   const READ_ONLY_ACTIONS = new Set([
     'status', 'neighbors', 'sms_list', 'bark_status', 'wifi_status',
-    'wifi_qr', 'wifi_scan', 'oc_proxies', 'theme_list', 'traffic_get',
+    'wifi_qr', 'wifi_scan', 'theme_list', 'traffic_get',
     'speedtest_get', 'ip_check', 'voice_status',
     'sig_status', 'sig_list', 'sig_detail', 'sig_export'
   ]);
@@ -930,11 +1143,13 @@
     const refTok = r.headers.get('X-U60-Refresh-Token');
     if (refTok && /^[0-9a-f]{32}$/.test(refTok)) {
       token = refTok;
-      if (localStorage.getItem('u60_token')) {
-        localStorage.setItem('u60_token', refTok);
-      } else if (sessionStorage.getItem('u60_token')) {
-        sessionStorage.setItem('u60_token', refTok);
-      }
+      try {
+        if (localStorage.getItem('u60_token')) {
+          localStorage.setItem('u60_token', refTok);
+        } else {
+          sessionStorage.setItem('u60_token', refTok);
+        }
+      } catch (e) {}
     }
     const j = await r.json().catch(() => ({}));
     if (r.status === 401 || j.auth_required) {
@@ -3151,9 +3366,9 @@
     };
     const ansBtn = document.getElementById('cf-ans-btn');
     if (ansBtn) ansBtn.onclick = async () => {
-      voiceAudio.dialGuardUntil = Date.now() + 6000;
-      if (window.isSecureContext) await startWebVoiceAudio();
-      voiceAudio.dialGuardUntil = Date.now() + 6000;
+      voiceAudio.dialGuardUntil = Date.now() + 10000;
+      await startWebVoiceAudio();
+      voiceAudio.dialGuardUntil = Date.now() + 10000;
       const r = await api('voice_answer', {});
       applyFreshVoiceData(r);
       const vr = await api('voice_status').catch(() => null);
@@ -3239,6 +3454,584 @@
     if (hubSub === 'voice') {
       const vr = await api('voice_status').catch(() => null);
       if (vr) applyFreshVoiceData(vr);
+    } else {
+      smsPendingReload = false;
+      const [smRes, bkRes] = await Promise.all([
+        api('sms_list').catch(() => ({})),
+        api('bark_status').catch(() => (barkData || {}))
+      ]);
+      smsData = smRes;
+      if (bkRes && bkRes.ok) barkData = bkRes;
+      if (smsData && smsData.unread_count != null && state) {
+        state.sms_unread = Number(smsData.unread_count || 0);
+        lastPolledSmsUnread = state.sms_unread;
+      }
+    }
+    updateHubBadgesLive();
+    if (curTab === 'hub' && !(hubSub === 'voice' && isVmAudioPlaying())) renderHub();
+  }
+
+  function renderHub() {
+    const main = document.getElementById('main-view');
+    const mv = getMergedVoice();
+    const vmUnreadBadge = Number(mv.vm_unread || 0);
+    const smsUnreadBadge = getSmsUnreadCount();
+    const seg = `
+      <div class="seg-bar">
+        <button class="seg-btn ${hubSub === 'voice' ? 'active' : ''}" data-hsub="voice">语音通话${vmUnreadBadge > 0 ? `<span style="display:inline-block;margin-left:5px;padding:0 6px;min-width:16px;height:16px;line-height:16px;border-radius:8px;background:#ef4444;color:#fff;font-size:11px;font-weight:700;vertical-align:middle;">${vmUnreadBadge > 99 ? '99+' : vmUnreadBadge}</span>` : ''}</button>
+        <button class="seg-btn ${hubSub === 'sms' ? 'active' : ''}" data-hsub="sms">短信收发${smsUnreadBadge > 0 ? `<span style="display:inline-block;margin-left:5px;padding:0 6px;min-width:16px;height:16px;line-height:16px;border-radius:8px;background:#ef4444;color:#fff;font-size:11px;font-weight:700;vertical-align:middle;">${smsUnreadBadge > 99 ? '99+' : smsUnreadBadge}</span>` : ''}</button>
+      </div>
+    `;
+
+    if (hubSub === 'voice') {
+      const v = mv;
+      const cst = v.call_state || 'idle';
+      const vmAct = !!v.vm_active;
+      const inCall = ['incoming', 'dialing', 'alerting', 'active', 'holding', 'ending'].includes(cst);
+      lastVoiceCallState = cst;
+      lastVoiceInCall = inCall;
+      lastVoiceVmActive = vmAct;
+      lastVmUnread = vmUnreadBadge;
+      const secOk = !!window.isSecureContext;
+      const host = location.hostname || '192.168.0.1';
+      const hist = Array.isArray(v.history) ? v.history : [];
+      const vms = Array.isArray(v.voicemails) ? v.voicemails : [];
+      const ringSec = (v.vm_ring_sec != null) ? Number(v.vm_ring_sec) : 20;
+      const keys = [
+        ['1', ''], ['2', 'ABC'], ['3', 'DEF'],
+        ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'],
+        ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'],
+        ['*', '+'], ['0', ' '], ['#', '']
+      ];
+
+      main.innerHTML = seg + `
+        <section class="card">
+          <div class="row-between" style="margin-bottom:8px;">
+            <div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <b style="font-size:15px;">5G VoNR / VoLTE 语音总开关</b>
+                <span class="badge ${!v.enabled ? 'b-gray' : (v.ims_voice_full ? 'b-green' : 'b-amber')}" id="vc-ims-badge">${!v.enabled ? '已关闭' : (v.ims_voice_full ? 'VoNR / VoLTE 已就绪' : (v.ims_registered ? 'IMS 已注册' : '待机/CS'))}</span>
+              </div>
+              <div class="muted">若插入纯流量物联卡，建议关闭此开关以保持纯数据/仅短信模式</div>
+            </div>
+            <label class="ios-switch">
+              <input type="checkbox" id="vc-master-sw" ${v.enabled ? 'checked' : ''}>
+              <span class="ios-slider"></span>
+            </label>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="badge ${v.sip_registered ? 'b-blue' : 'b-gray'}" id="vc-sip-badge">${v.sip_registered ? ('SIP 在线 · ' + esc(v.sip_peer || '')) : 'SIP 话机未注册'}</span>
+            ${v.own_number ? `<span class="badge b-purp">本机 ${esc(v.own_number)}</span>` : ''}
+            <span class="badge ${voiceAudio.active ? 'b-green' : 'b-gray'}">${voiceAudio.active ? (voiceAudio.micReady ? '网页双向语音通话中' : '网页扬声器收听中') : '网页音频待机'}</span>
+            <span class="badge ${v.vm_enabled ? 'b-green' : 'b-gray'}">${v.vm_enabled ? (ringSec === 0 ? '语音信箱：免打扰直转' : ('语音信箱：' + ringSec + 's 未接自动答录')) : '语音信箱未开启'}</span>
+          </div>
+          ${!secOk ? `
+            <div style="margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(217,119,6,0.11);border:1px solid rgba(217,119,6,0.30);">
+              <div style="font-size:12.5px;color:var(--c-warn);margin-bottom:6px;font-weight:600;">当前为 HTTP 连接：拨号可直接收听对方声音与按键；如需启用手机麦克风双向对讲，请切换至 HTTPS。</div>
+              <button class="btn-primary full" id="vc-go-https" style="padding:8px 12px;font-size:12.5px;">切换至 HTTPS 安全连接（启用手机麦克风对讲）</button>
+            </div>
+          ` : ''}
+        </section>
+
+        <section class="card ${inCall ? 'hero-card' : ''}" id="vc-live-banner">
+          <div class="row-between" style="margin-bottom:8px;">
+            <div>
+              <div style="font-size:17px;font-weight:800;" id="vc-call-title">${inCall ? (esc(v.remote_number || '未知号码') + (v.call_rat ? ' · ' + esc(v.call_rat) : '')) : '拨号盘与实时通话'}</div>
+              <div class="muted" id="vc-call-sub">${inCall
+                ? (esc(callStateLabel(cst, vmAct)) + (cst === 'active' ? (' · ' + fmtCallDur(v.call_duration)) : ''))
+                : (v.own_number ? ('本机号码：' + esc(v.own_number)) : '支持网页直接通话、语音信箱答录、SIP 分机与小屏接听')}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="icon-btn" id="vc-spk-test-btn">测试声音</button>
+              <button class="icon-btn" id="vc-ws-aud-btn">${voiceAudio.active ? '关闭音频' : (secOk ? '开启网页麦' : '开启扬声器')}</button>
+            </div>
+          </div>
+
+          ${!inCall && v.last_error ? `
+            <div style="margin-bottom:8px;padding:8px 11px;border-radius:10px;background:rgba(229,57,53,0.11);border:1px solid rgba(229,57,53,0.28);color:var(--c-err);font-size:12px;font-weight:600;">
+              上次呼叫提示：${esc(v.last_error)}
+            </div>
+          ` : ''}
+
+          ${inCall ? (vmAct ? `
+            <div style="margin-bottom:10px;padding:10px 12px;border-radius:12px;background:rgba(124,58,237,0.11);border:1px solid rgba(124,58,237,0.30);">
+              <div style="font-size:13px;font-weight:700;color:var(--c-purp);margin-bottom:6px;">语音信箱正在自动接听并录制对方留言...</div>
+              <div class="grid-2">
+                <button class="btn-call-green" id="vc-ans-btn">中途接起通话</button>
+                <button class="btn-call-red" id="vc-hup-btn">结束留言并挂断</button>
+              </div>
+            </div>
+          ` : (cst === 'incoming' ? `
+            <div class="grid-2" style="margin-bottom:8px;">
+              <button class="btn-call-green" id="vc-ans-btn">接听来电</button>
+              <button class="btn-soft" id="vc-divert-vm-btn">转入语音信箱</button>
+            </div>
+            <div class="grid-2" style="margin-bottom:10px;">
+              <button class="btn-soft" id="vc-vol-btn">音量 ${v.volume || 85}%</button>
+              <button class="btn-call-red" id="vc-hup-btn">拒接来电</button>
+            </div>
+          ` : `
+            <div class="grid-3" style="margin-bottom:10px;">
+              <button class="btn-soft" id="vc-mute-btn">${v.muted ? '取消静音' : '静音麦克风'}</button>
+              <button class="btn-soft" id="vc-vol-btn">音量 ${v.volume || 85}%</button>
+              <button class="btn-call-red" id="vc-hup-btn">挂断</button>
+            </div>
+          `)) : ''}
+
+          <div style="display:flex;gap:8px;margin-bottom:6px;">
+            <input id="vc-dial-in" class="ios-input" type="tel" value="${esc(dialInput)}" placeholder="输入电话号码 (如 10086)" style="font-size:19px;font-weight:700;letter-spacing:0.5px;text-align:center;">
+            <button class="btn-soft" id="vc-bksp-btn" style="flex-shrink:0;padding:10px 14px;">⌫</button>
+          </div>
+
+          <div class="dial-grid">
+            ${keys.map(([d, sub]) => `
+              <button class="dial-key" data-digit="${d}">
+                <b>${d}</b>
+                <small>${sub || '&nbsp;'}</small>
+              </button>
+            `).join('')}
+          </div>
+
+          ${!inCall ? `
+            <div class="grid-2">
+              <button class="btn-call-green full" id="vc-dial-web-btn">${secOk ? '网页语音呼叫' : '发起呼叫 (扬声器收听)'}</button>
+              <button class="btn-soft full" id="vc-dial-sip-btn">仅呼叫 (SIP 话机)</button>
+            </div>
+          ` : ''}
+        </section>
+
+        <section class="card">
+          <div class="row-between" style="margin-bottom:8px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <h3 class="sec-title" style="margin:0;">网页语音信箱 (无人接听自动答录)</h3>
+              ${vmUnreadBadge > 0
+                ? `<span class="badge b-red">${vmUnreadBadge} 条未读</span>`
+                : `<span class="badge ${v.vm_enabled ? 'b-green' : 'b-gray'}">${v.vm_enabled ? '自动答录已开启' : '未开启'}</span>`}
+            </div>
+            <label class="ios-switch">
+              <input type="checkbox" id="vc-vm-en" ${v.vm_enabled ? 'checked' : ''}>
+              <span class="ios-slider"></span>
+            </label>
+          </div>
+          <div class="muted" style="margin-bottom:10px;">
+            来电超时未接（或点击「转入语音信箱」）时自动接起、播放提示音并在本地录制留言（最长 120 秒，最多保留 30 条）；正常接听或主动拨出的通话不会录音。
+          </div>
+          <div class="grid-2" style="margin-bottom:8px;">
+            <div>
+              <div class="mini-lbl" style="margin-bottom:4px;">无人接听转信箱时间</div>
+              <select id="vc-vm-ring" class="ios-input" style="font-size:13.5px;">
+                <option value="0" ${ringSec === 0 ? 'selected' : ''}>0 秒 (免打扰立即转信箱)</option>
+                <option value="15" ${ringSec === 15 ? 'selected' : ''}>响铃 15 秒后转入</option>
+                <option value="20" ${ringSec === 20 ? 'selected' : ''}>响铃 20 秒后转入 (推荐)</option>
+                <option value="30" ${ringSec === 30 ? 'selected' : ''}>响铃 30 秒后转入</option>
+                <option value="45" ${ringSec === 45 ? 'selected' : ''}>响铃 45 秒后转入</option>
+              </select>
+            </div>
+            <div>
+              <div class="mini-lbl" style="margin-bottom:4px;">运营商语音信箱号 (选填)</div>
+              <div style="display:flex;gap:6px;">
+                <input id="vc-vm-cnum" class="ios-input" placeholder="如 10086 / 10016" value="${esc(v.vm_carrier_num || '')}" style="font-size:13.5px;">
+                <button class="btn-soft" id="vc-vm-cdial" style="flex-shrink:0;padding:8px 10px;">拨打</button>
+              </div>
+            </div>
+          </div>
+          <div class="row-between" style="margin-bottom:10px;">
+            <span>收到新语音留言实时推送通知</span>
+            <label class="ios-switch"><input type="checkbox" id="vc-bark-vm" ${v.bark_voicemail !== false ? 'checked' : ''}><span class="ios-slider"></span></label>
+          </div>
+          <button class="btn-primary full" id="vc-save-vm-btn" style="margin-bottom:14px;">保存语音信箱设置</button>
+
+          <div class="row-between" style="padding-top:10px;border-top:1px solid rgba(148,163,184,0.14);margin-bottom:8px;">
+            <b style="font-size:14px;">留言收件箱 (${vms.length})</b>
+            <div style="display:flex;gap:6px;">
+              ${vmUnreadBadge > 0 ? `<button class="icon-btn" id="vc-vm-readall">全部已读</button>` : ''}
+              ${vms.length > 0 ? `<button class="icon-btn" id="vc-vm-clear">清空留言</button>` : ''}
+            </div>
+          </div>
+          ${vms.length === 0
+            ? `<div class="muted" style="text-align:center;padding:12px 0;">暂无语音留言</div>`
+            : vms.map(m => {
+                const isUnread = (m.unread != null) ? !!m.unread : !m.read;
+                const wavUrl = `${API}?action=voicemail_wav&id=${encodeURIComponent(m.id)}&token=${encodeURIComponent(token)}`;
+                const dlUrl = `${wavUrl}&dl=1`;
+                return `
+                  <div class="vm-card-el" data-vmid="${esc(m.id)}" style="padding:10px 12px;margin-bottom:8px;border-radius:13px;background:var(--card-sub);border:1px solid ${isUnread ? 'rgba(229,57,53,0.38)' : 'var(--border)'};">
+                    <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+                      <div>
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                          <span class="badge ${isUnread ? 'b-red' : 'b-gray'} vm-badge-el" data-vmid="${esc(m.id)}">${isUnread ? '新留言' : '已读'}</span>
+                          <b style="font-size:14.5px;">${esc(m.number || '未知号码')}</b>
+                          ${m.rat ? `<span class="badge b-blue">${esc(m.rat)}</span>` : ''}
+                        </div>
+                        <div class="muted" style="font-size:11.5px;margin-top:3px;">${esc(m.time || '')} · 时长 ${fmtCallDur(m.duration_sec || 0)}</div>
+                      </div>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <button class="icon-btn vc-redial-btn" data-num="${esc(m.number || '')}">回拨</button>
+                        <a class="icon-btn" href="${dlUrl}" download style="text-decoration:none;">下载</a>
+                        <button class="icon-btn vc-vm-del-btn" data-vmid="${esc(m.id)}" style="color:var(--c-err);border-color:rgba(229,57,53,0.28);background:rgba(229,57,53,0.09);">删除</button>
+                      </div>
+                    </div>
+                    <audio class="vm-audio-el" data-vmid="${esc(m.id)}" data-unread="${isUnread ? '1' : '0'}" controls preload="metadata" src="${wavUrl}" style="width:100%;height:36px;margin-top:8px;"></audio>
+                  </div>
+                `;
+              }).join('')}
+        </section>
+
+        <section class="card">
+          <div class="row-between" style="margin-bottom:10px;">
+            <h3 class="sec-title" style="margin:0;">SIP 标准分机服务 & 来电推送</h3>
+            <label class="ios-switch">
+              <input type="checkbox" id="vc-sip-en" ${v.sip_enabled ? 'checked' : ''}>
+              <span class="ios-slider"></span>
+            </label>
+          </div>
+          <div class="muted" style="margin-bottom:10px;">
+            手机安装 <b>Linphone / Groundwire / Zoiper</b> 或电脑 <b>MicroSIP</b> 注册下方分机，即可在局域网或异地组网内像原生电话一样收发来电。
+          </div>
+          <div class="grid-2" style="margin-bottom:8px;">
+            <div>
+              <div class="mini-lbl" style="margin-bottom:4px;">SIP 服务器 : 端口</div>
+              <input id="vc-sip-srv" class="ios-input" readonly value="${esc(host + ':' + (v.sip_port || 5060))}" style="font-family:monospace;font-size:13.5px;">
+            </div>
+            <div>
+              <div class="mini-lbl" style="margin-bottom:4px;">分机账号 (Username)</div>
+              <input id="vc-sip-user" class="ios-input" value="${esc(v.sip_user || '1001')}" style="font-family:monospace;font-size:13.5px;">
+            </div>
+          </div>
+          <div style="margin-bottom:10px;">
+            <div class="mini-lbl" style="margin-bottom:4px;">分机密码 (Digest Password)</div>
+            <div style="display:flex;gap:6px;">
+              <input id="vc-sip-pass" class="ios-input" type="${showSipPass ? 'text' : 'password'}" value="${esc(v.sip_pass || '')}" style="font-family:monospace;font-size:13.5px;">
+              <button class="btn-soft" id="vc-pass-eye" style="flex-shrink:0;padding:8px 11px;">${showSipPass ? '隐藏' : '显示'}</button>
+              <button class="btn-soft" id="vc-pass-copy" style="flex-shrink:0;padding:8px 11px;">复制</button>
+            </div>
+          </div>
+          <div class="row-between" style="margin-bottom:8px;">
+            <span>局域网免密直连 (调试/内网软电话)</span>
+            <label class="ios-switch"><input type="checkbox" id="vc-lan-trust" ${v.sip_lan_trust ? 'checked' : ''}><span class="ios-slider"></span></label>
+          </div>
+          <div class="row-between" style="margin-bottom:8px;">
+            <span>来电振铃实时推送通知</span>
+            <label class="ios-switch"><input type="checkbox" id="vc-bark-in" ${v.bark_incoming ? 'checked' : ''}><span class="ios-slider"></span></label>
+          </div>
+          <div class="row-between" style="margin-bottom:12px;">
+            <span>未接来电实时推送通知</span>
+            <label class="ios-switch"><input type="checkbox" id="vc-bark-miss" ${v.bark_missed ? 'checked' : ''}><span class="ios-slider"></span></label>
+          </div>
+          <button class="btn-primary full" id="vc-save-cfg-btn">保存 SIP 与通话通知设置</button>
+        </section>
+
+        <section class="card">
+          <div class="row-between" style="margin-bottom:10px;">
+            <h3 class="sec-title" style="margin:0;">最近通话记录 (${hist.length})</h3>
+            ${hist.length ? `<button class="icon-btn" id="vc-clr-hist">清空记录</button>` : ''}
+          </div>
+          ${hist.length === 0
+            ? `<div class="muted" style="text-align:center;padding:12px 0;">暂无通话记录</div>`
+            : hist.slice(0, 25).map(h => `
+                <div class="row-between" style="padding:9px 0;border-bottom:1px solid rgba(148,163,184,0.1);">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <span class="badge ${h.voicemail ? 'b-purp' : (h.missed ? 'b-red' : (h.dir === 'in' ? 'b-green' : 'b-blue'))}">${h.voicemail ? '留言' : (h.missed ? '未接' : (h.dir === 'in' ? '呼入' : '呼出'))}</span>
+                      <b>${esc(h.number)}</b>
+                      ${h.rat ? `<span class="muted" style="font-size:11px;">${esc(h.rat)}</span>` : ''}
+                    </div>
+                    <div class="muted" style="font-size:11.5px;margin-top:2px;">${esc(h.time || '')}${h.duration_sec > 0 ? (' · 通话 ' + fmtCallDur(h.duration_sec)) : ''}</div>
+                  </div>
+                  <button class="icon-btn vc-redial-btn" data-num="${esc(h.number)}">回拨</button>
+                </div>
+              `).join('')}
+        </section>
+      `;
+
+      const goHttps = document.getElementById('vc-go-https');
+      if (goHttps) goHttps.onclick = () => {
+        location.href = 'https://' + location.hostname + location.pathname + location.search + location.hash;
+      };
+
+      const dialEl = document.getElementById('vc-dial-in');
+      if (dialEl) dialEl.oninput = () => { dialInput = dialEl.value; };
+      const bksp = document.getElementById('vc-bksp-btn');
+      if (bksp) bksp.onclick = () => {
+        dialInput = dialInput.slice(0, -1);
+        if (dialEl) dialEl.value = dialInput;
+      };
+      document.querySelectorAll('.dial-key').forEach(k => {
+        k.onclick = async () => {
+          const d = k.dataset.digit;
+          dialInput += d;
+          if (dialEl) dialEl.value = dialInput;
+          if (inCall && !vmAct) await api('voice_dtmf', { digit: d });
+        };
+      });
+
+      const doDial = async (withWebMic, overrideNum) => {
+        const num = (overrideNum != null ? overrideNum : (dialInput || (dialEl && dialEl.value) || '')).trim();
+        if (!num) return toast('请先输入电话号码', true);
+        if (!v.enabled) return toast('请先打开上方语音总开关', true);
+        voiceAudio.dialGuardUntil = Date.now() + 10000;
+        if (withWebMic) {
+          const micOk = await startWebVoiceAudio();
+          if (!micOk) {
+            voiceAudio.dialGuardUntil = 0;
+            return;
+          }
+        }
+        toast('正在呼叫 ' + num + '...');
+        const r = await api('voice_dial', { number: num });
+        if (!r || !r.ok) {
+          voiceAudio.dialGuardUntil = 0;
+          if (withWebMic) stopWebVoiceAudio(true);
+          toast((r && (r.last_error || r.error)) || '呼叫失败', true);
+          await loadHubData();
+        } else {
+          applyFreshVoiceData(r);
+          voiceAudio.dialGuardUntil = Date.now() + 10000;
+          if (voiceAudio.ctx && voiceAudio.ctx.state !== 'running' && voiceAudio.ctx.resume) {
+            try { voiceAudio.ctx.resume().catch(() => {}); } catch (e) {}
+          }
+          await loadHubData();
+          pollStatus(false);
+        }
+      };
+
+      const dwBtn = document.getElementById('vc-dial-web-btn');
+      if (dwBtn) dwBtn.onclick = () => doDial(true);
+      const dsBtn = document.getElementById('vc-dial-sip-btn');
+      if (dsBtn) dsBtn.onclick = () => doDial(false);
+
+      const spkTestBtn = document.getElementById('vc-spk-test-btn');
+      if (spkTestBtn) spkTestBtn.onclick = () => playAppSpeakerTestTone();
+      const wsAudBtn = document.getElementById('vc-ws-aud-btn');
+      if (wsAudBtn) wsAudBtn.onclick = () => {
+        if (voiceAudio.active) stopWebVoiceAudio(false);
+        else startWebVoiceAudio();
+      };
+
+      const ansBtn = document.getElementById('vc-ans-btn');
+      if (ansBtn) ansBtn.onclick = async () => {
+        voiceAudio.dialGuardUntil = Date.now() + 10000;
+        await startWebVoiceAudio();
+        voiceAudio.dialGuardUntil = Date.now() + 10000;
+        const r = await api('voice_answer', {});
+        applyFreshVoiceData(r);
+        await loadHubData();
+      };
+      const divVmBtn = document.getElementById('vc-divert-vm-btn');
+      if (divVmBtn) divVmBtn.onclick = async () => {
+        const r = await api('voice_divert_vm', {});
+        applyFreshVoiceData(r);
+        toast('已将来电转入语音信箱自动答录');
+        await loadHubData();
+      };
+      const hupBtn = document.getElementById('vc-hup-btn');
+      if (hupBtn) hupBtn.onclick = async () => {
+        const r = await api('voice_hangup', {});
+        applyFreshVoiceData(r);
+        stopWebVoiceAudio(true);
+        setTimeout(() => {
+          if (curTab === 'hub' && hubSub === 'voice') loadHubData();
+        }, 400);
+      };
+      const muteBtn = document.getElementById('vc-mute-btn');
+      if (muteBtn) muteBtn.onclick = async () => {
+        const r = await api('voice_mute', { muted: !v.muted });
+        applyFreshVoiceData(r);
+        await loadHubData();
+      };
+      const volBtn = document.getElementById('vc-vol-btn');
+      if (volBtn) volBtn.onclick = async () => {
+        const nextVol = (v.volume >= 100) ? 50 : Math.min(100, (v.volume || 85) + 15);
+        const r = await api('voice_volume', { volume: nextVol });
+        applyFreshVoiceData(r);
+        await loadHubData();
+      };
+
+      document.getElementById('vc-master-sw').onchange = async (ev) => {
+        const en = ev.target.checked;
+        toast(en ? '正在启用 VoNR/VoLTE 语音与 DSP 引擎 (首次切换约需 5-10 秒)...' : '正在关闭语音总开关并恢复纯数据模式...');
+        const r = await api('voice_set', { enabled: en }).catch(() => ({ ok: false }));
+        if (r && r.ok) {
+          applyFreshVoiceData(r);
+          await pollStatus(false);
+          if (curTab === 'hub' && hubSub === 'voice' && !isVmAudioPlaying()) renderHub();
+          toast(en ? '语音通话模块已开启' : '已切换为纯流量/仅短信模式');
+        } else {
+          ev.target.checked = !en;
+          toast((r && r.error) || '切换语音总开关失败', true);
+        }
+      };
+
+      const saveVmCfg = async (showMsg) => {
+        const r = await api('voice_set', {
+          vm_enabled: document.getElementById('vc-vm-en').checked,
+          vm_ring_sec: Number(document.getElementById('vc-vm-ring').value),
+          vm_carrier_num: document.getElementById('vc-vm-cnum').value.trim(),
+          bark_voicemail: document.getElementById('vc-bark-vm').checked
+        });
+        if (r && r.ok) {
+          applyFreshVoiceData(r);
+          if (showMsg) toast('语音信箱设置已保存');
+          if (!isVmAudioPlaying()) renderHub();
+        } else if (showMsg) {
+          toast('保存语音信箱设置失败', true);
+        }
+      };
+      document.getElementById('vc-vm-en').onchange = () => saveVmCfg(true);
+      document.getElementById('vc-save-vm-btn').onclick = () => saveVmCfg(true);
+      const vmCdial = document.getElementById('vc-vm-cdial');
+      if (vmCdial) vmCdial.onclick = () => {
+        const cnum = document.getElementById('vc-vm-cnum').value.trim();
+        if (!cnum) return toast('请先填写运营商语音信箱号码', true);
+        dialInput = cnum;
+        doDial(true, cnum);
+      };
+
+      const vmReadAll = document.getElementById('vc-vm-readall');
+      if (vmReadAll) vmReadAll.onclick = async () => {
+        vmReadOptimisticUntil = Date.now() + 5000;
+        const r = await api('voice_vm_read', { id: 'all' });
+        if (r && r.ok) applyFreshVoiceData(r);
+        lastVmUnread = 0;
+        updateHubBadgesLive();
+        if (isVmAudioPlaying()) {
+          document.querySelectorAll('.vm-audio-el').forEach(a => { a.dataset.unread = '0'; });
+          document.querySelectorAll('.vm-card-el').forEach(c => { c.style.borderColor = 'rgba(148,163,184,0.14)'; });
+          document.querySelectorAll('.vm-badge-el').forEach(b => {
+            b.className = 'badge b-gray vm-badge-el';
+            b.textContent = '已读';
+          });
+          vmReadAll.remove();
+        }
+        await pollStatus(false);
+        if (curTab === 'hub' && hubSub === 'voice' && !isVmAudioPlaying()) renderHub();
+      };
+      const vmClear = document.getElementById('vc-vm-clear');
+      if (vmClear) vmClear.onclick = async () => {
+        vmReadOptimisticUntil = Date.now() + 5000;
+        const r = await api('voice_vm_delete', { id: 'all' });
+        if (r && r.ok) applyFreshVoiceData(r);
+        lastVmUnread = 0;
+        updateHubBadgesLive();
+        toast('已清空全部语音留言');
+        await pollStatus(false);
+        if (curTab === 'hub' && hubSub === 'voice') renderHub();
+      };
+      document.querySelectorAll('.vc-vm-del-btn').forEach(btn => {
+        btn.onclick = async () => {
+          vmReadOptimisticUntil = Date.now() + 5000;
+          const r = await api('voice_vm_delete', { id: btn.dataset.vmid });
+          if (r && r.ok) {
+            applyFreshVoiceData(r);
+            lastVmUnread = Number(r.vm_unread || 0);
+          }
+          updateHubBadgesLive();
+          toast('已删除该条留言');
+          await pollStatus(false);
+          if (curTab === 'hub' && hubSub === 'voice') renderHub();
+        };
+      });
+      document.querySelectorAll('.vm-audio-el').forEach(aud => {
+        aud.addEventListener('play', async () => {
+          document.querySelectorAll('.vm-audio-el').forEach(other => {
+            if (other !== aud && !other.paused) other.pause();
+          });
+          if (aud.dataset.unread === '1') {
+            aud.dataset.unread = '0';
+            const id = aud.dataset.vmid;
+            const selId = CSS.escape ? CSS.escape(id) : id;
+            const card = aud.closest('.vm-card-el') || document.querySelector(`.vm-card-el[data-vmid="${selId}"]`);
+            if (card) card.style.borderColor = 'rgba(148,163,184,0.14)';
+            const b = document.querySelector(`.vm-badge-el[data-vmid="${selId}"]`);
+            if (b) {
+              b.className = 'badge b-gray vm-badge-el';
+              b.textContent = '已读';
+            }
+            const markItemRead = (arr) => {
+              if (!Array.isArray(arr)) return;
+              for (let i = 0; i < arr.length; i++) {
+                if (arr[i] && arr[i].id === id) {
+                  arr[i].read = true;
+                  if ('unread' in arr[i]) arr[i].unread = false;
+                }
+              }
+            };
+            if (voiceData) markItemRead(voiceData.voicemails);
+            if (state && state.voice) markItemRead(state.voice.voicemails);
+            const nextUnread = Math.max(0, Number(getMergedVoice().vm_unread || 1) - 1);
+            if (voiceData) voiceData.vm_unread = nextUnread;
+            if (state && state.voice) state.voice.vm_unread = nextUnread;
+            voiceDataTs = Date.now();
+            vmReadOptimisticUntil = voiceDataTs + 5000;
+            lastVmUnread = nextUnread;
+            if (nextUnread === 0) {
+              const raBtn = document.getElementById('vc-vm-readall');
+              if (raBtn) raBtn.remove();
+            }
+            updateHubBadgesLive();
+            const r = await api('voice_vm_read', { id }).catch(() => null);
+            if (r && r.ok) {
+              vmReadOptimisticUntil = Date.now() + 5000;
+              applyFreshVoiceData(r);
+              lastVmUnread = Number(r.vm_unread || 0);
+              if (lastVmUnread === 0) {
+                const raBtn = document.getElementById('vc-vm-readall');
+                if (raBtn) raBtn.remove();
+              }
+              updateHubBadgesLive();
+            }
+          }
+        });
+      });
+
+      const passEyeBtn = document.getElementById('vc-pass-eye');
+      if (passEyeBtn) {
+        passEyeBtn.onclick = () => {
+          showSipPass = !showSipPass;
+          const passEl = document.getElementById('vc-sip-pass');
+          if (passEl) passEl.type = showSipPass ? 'text' : 'password';
+          passEyeBtn.textContent = showSipPass ? '隐藏' : '显示';
+        };
+      }
+      document.getElementById('vc-pass-copy').onclick = async () => {
+        const passEl = document.getElementById('vc-sip-pass');
+        const livePass = (passEl && passEl.value) ? passEl.value : (v.sip_pass || '');
+        const ok = await copyText(livePass);
+        toast(ok ? '已复制 SIP 分机密码' : '复制失败，请长按手动复制', !ok);
+      };
+      document.getElementById('vc-save-cfg-btn').onclick = async () => {
+        const r = await api('voice_set', {
+          enabled: document.getElementById('vc-master-sw').checked,
+          sip_enabled: document.getElementById('vc-sip-en').checked,
+          sip_user: document.getElementById('vc-sip-user').value.trim() || '1001',
+          sip_pass: document.getElementById('vc-sip-pass').value.trim(),
+          sip_lan_trust: document.getElementById('vc-lan-trust').checked,
+          bark_incoming: document.getElementById('vc-bark-in').checked,
+          bark_missed: document.getElementById('vc-bark-miss').checked
+        });
+        if (r && r.ok) {
+          applyFreshVoiceData(r);
+          toast('SIP 分机与通话推送设置已保存');
+          if (curTab === 'hub' && hubSub === 'voice' && !isVmAudioPlaying()) renderHub();
+        } else {
+          toast('保存设置失败', true);
+        }
+      };
+
+      const clrBtn = document.getElementById('vc-clr-hist');
+      if (clrBtn) clrBtn.onclick = async () => {
+        const r = await api('voice_clear_history', {});
+        if (r && r.ok !== false) applyFreshVoiceData(r);
+        toast('通话记录已清空');
+        if (curTab === 'hub' && hubSub === 'voice' && !isVmAudioPlaying()) renderHub();
+      };
+      document.querySelectorAll('.vc-redial-btn').forEach(b => {
+        b.onclick = () => {
+          dialInput = b.dataset.num || '';
+          renderHub();
+          main.scrollTo({ top: 0, behavior: 'smooth' });
+        };
+      });
     } else {
       const msgs = (smsData && smsData.messages) || [];
       const unreadCnt = msgs.filter(m => !m.read).length;
@@ -3784,15 +4577,6 @@
     return `${pct} · 电池供电 · ${vStr} · ${pwStr}`;
   }
 
-  function fmtHomeOcSub(prx, ipa) {
-    const mode = String((prx && prx.mode) || 'rule').toLowerCase();
-    const ipaOn = !!(ipa && ipa.active);
-    if (prx && prx.running) {
-      if (ipaOn && mode !== 'global') return `${mode.toUpperCase()} · IPA 硬件加速`;
-      return `${mode.toUpperCase()} 模式`;
-    }
-    return ipaOn ? 'IPA 硬件加速已启用' : `${mode.toUpperCase()} 模式`;
-  }
 
   function renderSys() {
     const sys = (state && state.system) || {};

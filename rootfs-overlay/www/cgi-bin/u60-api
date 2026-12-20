@@ -226,6 +226,8 @@ for (let sid in candidates) {
 	if (sinfo && sinfo.values && (sinfo.values.username || sinfo.values.token)) {
 		authed = true;
 		authed_sid = sid;
+		if (length(auth_hdr) != 32)
+			extra_auth_hdr = `X-U60-Refresh-Token: ${sid}\r\n`;
 		break;
 	}
 }
@@ -249,7 +251,7 @@ fs.writefile('/tmp/u60-web.active', '' + time());
 
 const READ_ONLY_ACTIONS = {
 	status: 1, neighbors: 1, sms_list: 1, bark_status: 1,
-	wifi_status: 1, wifi_qr: 1, wifi_scan: 1, oc_proxies: 1,
+	wifi_status: 1, wifi_qr: 1, wifi_scan: 1,
 	theme_list: 1, traffic_get: 1, speedtest_get: 1, ip_check: 1,
 	voice_status: 1, voicemail_wav: 1, plmn_scan_status: 1, apn_get: 1,
 	sig_status: 1, sig_list: 1, sig_detail: 1, sig_export: 1, ipa_accel_status: 1
@@ -457,6 +459,8 @@ if (action == 'status') {
 	respond(200, sh_json(`/usr/bin/u60-ctl voice-mute${arg}`));
 } else if (action == 'voice_dtmf') {
 	respond(200, sh_json(`/usr/bin/u60-ctl voice-dtmf ${sq(body.digit || '')}`));
+} else if (action == 'voice_client_log') {
+	respond(200, sh_json(`/usr/bin/u60-ctl voice-client-log ${sq(body.msg || '')}`));
 } else if (action == 'voice_volume') {
 	respond(200, sh_json(`/usr/bin/u60-ctl voice-volume ${int(body.volume ?? 85, 10)}`));
 } else if (action == 'voice_set') {
