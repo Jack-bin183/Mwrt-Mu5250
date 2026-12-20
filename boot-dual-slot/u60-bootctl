@@ -1,0 +1,335 @@
+#!/bin/sh
+# A/B Dual-Slot Boot Controller for ZTE U60 Pro (MU5250)
+#   Slot A (0 / _a) = Pure Stock ZTE OS (Linux 5.15)
+#   Slot B (1 / _b) = Mwrt (Mainline Linux 7.3.9 + OpenWrt 25.12.6)
+set -eu
+
+CUSTOM_BASE="/data/openwrt-custom"
+STATE_DIR="$CUSTOM_BASE/state"
+MODE_FILE="$STATE_DIR/boot_mode"
+FAIL_FILE="$STATE_DIR/boot_fail_count"
+STATUS_FILE="$STATE_DIR/last_boot_status"
+REASON_FILE="$STATE_DIR/last_fallback_reason"
+
+mkdir -p "$STATE_DIR"
+
+cmd="${1:-status}"
+quiet=0
+if [ "${2:-}" = "--quiet" ] || [ "${2:-}" = "-q" ]; then
+	quiet=1
+fi
+
+ensure_abctl_env() {
+	if [ -b /dev/mmcblk0p46 ]; then
+		mkdir -p /dev/block/bootdevice/by-name 2>/dev/null || :
+		[ -e /dev/block/bootdevice/by-name/recoveryinfo ] || \
+			ln -sfn /dev/mmcblk0p46 /dev/block/bootdevice/by-name/recoveryinfo 2>/dev/null || :
+		# /sbin/abctl drops privileges to GID 6 (disk) / UID 1000 (system)
+		chown 0:6 /dev/mmcblk0 /dev/mmcblk0p46 2>/dev/null || :
+		chmod 0660 /dev/mmcblk0 /dev/mmcblk0p46 2>/dev/null || :
+	fi
+}
+
+abctl_run() {
+	ensure_abctl_env
+	if [ -x /sbin/abctl ]; then
+		/sbin/abctl "$@"
+	elif [ -x /proc/1/root/sbin/abctl ] && [ -x /proc/1/root/lib/ld-musl-aarch64.so.1 ]; then
+		/proc/1/root/lib/ld-musl-aarch64.so.1 \
+			--library-path /proc/1/root/usr/lib:/proc/1/root/lib \
+			/proc/1/root/sbin/abctl "$@"
+	else
+		return 1
+	fi
+}
+
+get_rci_summary() {
+	_rci="$(abctl_run --print_rci 2>/dev/null || :)"
+	RCI_SELECTED="$(printf '%s\n' "$_rci" | awk -F': ' '/boot_set\.selected_set:/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')"
+	RCI_TRIAL_EN="$(printf '%s\n' "$_rci" | awk -F': ' '/trial_boot_enable:/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')"
+	RCI_TRIAL_SLOT="$(printf '%s\n' "$_rci" | awk -F': ' '/image_set_to_boot:/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')"
+	RCI_SET_STATUS="$(printf '%s\n' "$_rci" | awk -F': ' '/image_set_status:/ {gsub(/[[:space:]]/, "", $2); print $2; exit}')"
+	if [ "${RCI_TRIAL_EN:-0}" = "1" ] && [ -n "${RCI_TRIAL_SLOT:-}" ]; then
+		NEXT_SLOT_NUM="$RCI_TRIAL_SLOT"
+	else
+		NEXT_SLOT_NUM="${RCI_SELECTED:-0}"
+	fi
+	case "$NEXT_SLOT_NUM" in
+		1) NEXT_SLOT="_b (mwrt)" ;;
+		*) NEXT_SLOT="_a (stock)" ;;
+	esac
+}
+
+show_status() {
+	active="stock-b31"
+	if [ / -ef "$CUSTOM_BASE/current" ] || [ ! / -ef /proc/1/root ] || [ "${container:-}" = "u60" ] || { [ -f /tmp/.u60-custom-procd.pid ] && kill -0 "$(cat /tmp/.u60-custom-procd.pid 2>/dev/null)" 2>/dev/null; } || { [ -f /etc/openwrt_release ] && grep -q "25\.12" /etc/openwrt_release 2>/dev/null; }; then
+		active="mwrt-25.12.6"
+	fi
+	bslot="$(abctl_run --boot_slot 2>/dev/null | tr -d ' \t\r\n' || :)"
+	[ -n "$bslot" ] || bslot="unknown"
+	get_rci_summary
+	mode="$(cat "$MODE_FILE" 2>/dev/null || echo stock)"
+	fails="$(cat "$FAIL_FILE" 2>/dev/null || echo 0)"
+	last_st="$(cat "$STATUS_FILE" 2>/dev/null || echo none)"
+	last_rsn="$(cat "$REASON_FILE" 2>/dev/null || echo none)"
+	last_rb="$(cat "$STATE_DIR/last_rollback_reason" 2>/dev/null || echo none)"
+	cur_link="$(readlink "$CUSTOM_BASE/current" 2>/dev/null || echo none)"
+	prev_rf="$(cat "$STATE_DIR/previous_rootfs" 2>/dev/null || :)"
+	if [ -n "$prev_rf" ]; then
+		if [ -x "$prev_rf/sbin/procd" ]; then
+			prev_info="$prev_rf (ready)"
+		else
+			prev_info="$prev_rf (missing)"
+		fi
+	else
+		prev_info="none"
+	fi
+	disabled="no"
+	[ -f "$CUSTOM_BASE/DISABLE" ] && disabled="yes"
+
+	printf 'active_userspace=%s\n' "$active"
+	printf 'active_kernel=%s\n' "$(uname -r 2>/dev/null || echo unknown)"
+	printf 'boot_slot=%s\n' "$bslot"
+	printf 'next_slot=%s\n' "$NEXT_SLOT"
+	printf 'rci_selected_set=%s\n' "${RCI_SELECTED:-?}"
+	printf 'rci_trial_boot=%s (target=%s, status=%s)\n' "${RCI_TRIAL_EN:-?}" "${RCI_TRIAL_SLOT:-?}" "${RCI_SET_STATUS:-?}"
+	printf 'slot_a_boot_mode=%s\n' "$mode"
+	printf 'disable_sentinel=%s\n' "$disabled"
+	printf 'boot_fail_count=%s\n' "$fails"
+	printf 'last_boot_status=%s\n' "$last_st"
+	printf 'last_fallback_reason=%s\n' "$last_rsn"
+	printf 'last_rollback_reason=%s\n' "$last_rb"
+	[ -s "$STATE_DIR/last_rollback_report.log" ] && printf 'last_rollback_report=%s\n' "$STATE_DIR/last_rollback_report.log"
+	printf 'current_rootfs=%s\n' "$cur_link"
+	printf 'previous_rootfs=%s\n' "$prev_info"
+}
+
+write_stock_percent_file() {
+	_pct="$1"
+	_rtc="$(tr -dc '0-9' < /sys/class/rtc/rtc0/since_epoch 2>/dev/null || :)"
+	[ -n "$_rtc" ] || _rtc="1"
+	_tmp_mnt=""
+	_target=""
+	for _cand in /cache /proc/1/root/cache; do
+		if [ -d "$_cand" ] && grep -q " $_cand " /proc/mounts 2>/dev/null; then
+			_target="$_cand/battery_percent"
+			break
+		fi
+	done
+	if [ -z "$_target" ] && [ -b /dev/mmcblk0p57 ]; then
+		_tmp_mnt="/tmp/.u60-cache-sync.$$"
+		mkdir -p "$_tmp_mnt" 2>/dev/null || :
+		if mount -t ext4 -o rw,nosuid,nodev,noatime /dev/mmcblk0p57 "$_tmp_mnt" 2>/dev/null; then
+			_target="$_tmp_mnt/battery_percent"
+		fi
+	fi
+	if [ -n "$_target" ]; then
+		_str="$_pct $_pct 100 $_rtc"
+		_pad=$((30 - ${#_str}))
+		{
+			printf '%s' "$_str"
+			[ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null || :
+		} > "$_target.tmp" 2>/dev/null && mv -f "$_target.tmp" "$_target" 2>/dev/null || :
+	fi
+	if [ -n "$_tmp_mnt" ]; then
+		umount "$_tmp_mnt" 2>/dev/null || :
+		rmdir "$_tmp_mnt" 2>/dev/null || :
+	fi
+}
+
+sync_battery_for_mwrt() {
+	_real=""
+	for _src in \
+		/sys/class/power/zte_power/battery_zte/real_capacity_mbb \
+		/sys/class/power_supply/battery/capacity \
+		"$STATE_DIR/last_battery_pct"; do
+		[ -r "$_src" ] || continue
+		_v="$(tr -dc '0-9' < "$_src" 2>/dev/null || :)"
+		case "$_v" in
+			''|0) ;;
+			*)
+				if [ "$_v" -ge 1 ] && [ "$_v" -le 100 ] 2>/dev/null; then
+					_real="$_v"
+					break
+				fi
+				;;
+		esac
+	done
+	if [ -n "$_real" ]; then
+		echo "$_real" > "$STATE_DIR/last_battery_pct" 2>/dev/null || :
+		write_stock_percent_file "$_real"
+	fi
+}
+
+sync_battery_for_stock() {
+	_real=""
+	for _src in \
+		/sys/class/power_supply/battery/capacity \
+		/sys/class/power/zte_power/battery_zte/real_capacity_mbb \
+		"$STATE_DIR/last_battery_pct"; do
+		[ -r "$_src" ] || continue
+		_v="$(tr -dc '0-9' < "$_src" 2>/dev/null || :)"
+		case "$_v" in
+			''|0) ;;
+			*)
+				if [ "$_v" -ge 1 ] && [ "$_v" -le 100 ] 2>/dev/null; then
+					_real="$_v"
+					break
+				fi
+				;;
+		esac
+	done
+	if [ -n "$_real" ]; then
+		echo "$_real" > "$STATE_DIR/last_battery_pct" 2>/dev/null || :
+		write_stock_percent_file "$_real"
+	fi
+	# Restore full FCC on PMIC before rebooting into Stock Slot A
+	[ -w /sys/class/qcom-battery/restrict_chg ] && echo 0 > /sys/class/qcom-battery/restrict_chg 2>/dev/null || :
+	[ -w /sys/class/qcom-battery/restrict_cur ] && echo 1000000 > /sys/class/qcom-battery/restrict_cur 2>/dev/null || :
+}
+
+switch_to_slot_b_mwrt() {
+	rm -f "$CUSTOM_BASE/DISABLE" "$STATE_DIR/poweroff_charger_once"
+	echo "0" > "$FAIL_FILE"
+	# Keep Slot A anchored as 100% Pure Stock ZTE OS even if ABL ever rolls back to Slot A
+	echo "stock" > "$MODE_FILE"
+	sync_battery_for_mwrt
+	# Note: VoNR EFS/NV unlock (set-voice-nv 1) is applied asynchronously on Mwrt boot
+	# by u60-voice-env.sh & u60-voiced; never block Stock LVGL UI thread for 5s on Diag!
+	if ! abctl_run --set_active 1; then
+		echo "Error: abctl --set_active 1 failed!" >&2
+		exit 1
+	fi
+	get_rci_summary
+	if [ "${NEXT_SLOT_NUM:-0}" != "1" ]; then
+		echo "Error: recoveryinfo verification failed after --set_active 1 (next_slot=$NEXT_SLOT_NUM)!" >&2
+		exit 1
+	fi
+	if [ "$quiet" = "1" ]; then
+		(sync >/dev/null 2>&1 &)
+		return 0
+	fi
+	sync
+	echo "Activated Slot B (_b = Mwrt 7.3.9 + OpenWrt 25.12.6) for next boot."
+	show_status
+}
+
+switch_to_slot_a_stock() {
+	echo "0" > "$FAIL_FILE"
+	echo "stock" > "$MODE_FILE"
+	rm -f "$STATE_DIR/poweroff_charger_once"
+	sync_battery_for_stock
+	# Restore Thin_UI=1 / MBB IMS EFS config & clear cell locks so Stock B31 registers 5G cleanly on Slot A boot
+	printf '\002' > /tmp/.u60-lt02.bin
+	for _qd in /usr/libexec/u60-qmi-diag "$CUSTOM_BASE/current/usr/libexec/u60-qmi-diag"; do
+		if [ -x "$_qd" ]; then
+			if [ -x /lib/ld-musl-aarch64.so.1 ] && [ / -ef /proc/1/root ]; then
+				_run_qd="/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib $_qd"
+			else
+				_run_qd="$_qd"
+			fi
+			$_run_qd unlock-nr >/dev/null 2>&1 || :
+			$_run_qd unlock-lte >/dev/null 2>&1 || :
+			$_run_qd efs-rm /nv/item_files/modem/nr5g/RRC/pref_freq_list >/dev/null 2>&1 || :
+			$_run_qd efs-put /nv/item_files/modem/nr5g/RRC/lock_type /tmp/.u60-lt02.bin >/dev/null 2>&1 || :
+			if [ -s "$STATE_DIR/efs-backup/irat_search_timer.orig" ]; then
+				$_run_qd efs-put /nv/item_files/modem/nas/irat_search_timer "$STATE_DIR/efs-backup/irat_search_timer.orig" >/dev/null 2>&1 || :
+			fi
+			$_run_qd set-voice-nv 0 >/dev/null 2>&1 || :
+			break
+		fi
+	done
+	rm -f /tmp/.u60-lt02.bin
+	if [ -x /usr/sbin/u60-nas-ctl ]; then
+		/usr/sbin/u60-nas-ctl reset-all >/dev/null 2>&1 || :
+	elif [ -x "$CUSTOM_BASE/current/usr/sbin/u60-nas-ctl" ] && [ -x "$CUSTOM_BASE/current/lib/ld-musl-aarch64.so.1" ]; then
+		"$CUSTOM_BASE/current/lib/ld-musl-aarch64.so.1" --library-path "$CUSTOM_BASE/current/usr/lib:$CUSTOM_BASE/current/lib" \
+			"$CUSTOM_BASE/current/usr/sbin/u60-nas-ctl" reset-all >/dev/null 2>&1 || :
+	fi
+	# Ensure underlying Stock /etc/misc/wifi/WCNSS_qcom_cfg.ini has factory gIPAConfig=0x46d across A/B slots
+	if [ -s "$STATE_DIR/WCNSS_qcom_cfg.ini.stock" ]; then
+		for _wini in \
+			/zteoverlay/etc-upper_a/misc/wifi/WCNSS_qcom_cfg.ini \
+			/zteoverlay/etc-upper_b/misc/wifi/WCNSS_qcom_cfg.ini \
+			/proc/1/root/zteoverlay/etc-upper_a/misc/wifi/WCNSS_qcom_cfg.ini \
+			/proc/1/root/zteoverlay/etc-upper_b/misc/wifi/WCNSS_qcom_cfg.ini; do
+			if [ -f "$_wini" ] && grep -q '^gIPAConfig=0$' "$_wini" 2>/dev/null; then
+				cp -f "$STATE_DIR/WCNSS_qcom_cfg.ini.stock" "$_wini" 2>/dev/null || :
+				chmod 0644 "$_wini" 2>/dev/null || :
+			fi
+		done
+	fi
+	if ! abctl_run --set_active 0; then
+		echo "Error: abctl --set_active 0 failed!" >&2
+		exit 1
+	fi
+	get_rci_summary
+	if [ "${NEXT_SLOT_NUM:-1}" != "0" ]; then
+		echo "Error: recoveryinfo verification failed after --set_active 0 (next_slot=$NEXT_SLOT_NUM)!" >&2
+		exit 1
+	fi
+	sync
+	echo "Activated Slot A (_a = Pure Stock ZTE B31) for next boot."
+	show_status
+}
+
+case "$cmd" in
+	status)
+		show_status
+		;;
+	mwrt|persistent|once)
+		switch_to_slot_b_mwrt
+		;;
+	stock)
+		switch_to_slot_a_stock
+		;;
+	set-success)
+		abctl_run --set_success
+		show_status
+		;;
+	rollback)
+		prev_rf="$(cat "$STATE_DIR/previous_rootfs" 2>/dev/null || :)"
+		cur_rf="$(readlink "$CUSTOM_BASE/current" 2>/dev/null || :)"
+		case "$prev_rf" in
+			"$CUSTOM_BASE/versions/"*) ;;
+			*)
+				echo "Error: no valid rollback rootfs recorded in $STATE_DIR/previous_rootfs." >&2
+				exit 1
+				;;
+		esac
+		if [ "$prev_rf" = "$cur_rf" ]; then
+			echo "Error: previous_rootfs ($prev_rf) is already the active current_rootfs." >&2
+			exit 1
+		fi
+		if [ ! -x "$prev_rf/sbin/procd" ]; then
+			echo "Error: rollback rootfs $prev_rf is missing or incomplete (sbin/procd not executable)." >&2
+			exit 1
+		fi
+		ln -sfn "$prev_rf" "$CUSTOM_BASE/current"
+		if [ -n "$cur_rf" ] && [ -x "$cur_rf/sbin/procd" ]; then
+			echo "$cur_rf" > "$STATE_DIR/previous_rootfs"
+		else
+			rm -f "$STATE_DIR/previous_rootfs"
+		fi
+		rm -f "$STATE_DIR/rollback_on_fail" "$STATE_DIR/cleanup_old_rootfs"
+		echo "0" > "$FAIL_FILE"
+		sync
+		echo "Rolled back $CUSTOM_BASE/current -> $prev_rf (reboot to activate)."
+		show_status
+		;;
+	uninstall-hook)
+		echo "stock" > "$MODE_FILE"
+		umount /etc/init.d/zte_topsw_devui /usr/ui/startdui.sh 2>/dev/null || :
+		if [ -f /etc/rc.common.stock ]; then
+			cp -pf /etc/rc.common.stock /etc/rc.common
+			sync
+			echo "Restored original /etc/rc.common from /etc/rc.common.stock."
+		else
+			echo "Note: run uninstall-hook from host namespace where /etc/rc.common.stock resides."
+		fi
+		;;
+	*)
+		echo "Usage: $0 {status|mwrt|stock|persistent|once|set-success|rollback|uninstall-hook}" >&2
+		exit 2
+		;;
+esac

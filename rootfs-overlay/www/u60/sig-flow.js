@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Shared by LuCI and the mobile page. Never change or renumber the raw records.
+(function (global) {
+'use strict';
+const normalize = name => String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const num = x => Number.isInteger(x) ? x : null;
+function source(r) {
+  if (r.diag_observed || r.opaque) return 'DIAG 观测头';
+  if (r.source === 'diag_dci') return 'DCI';
+  if (r.source === 'diag_aux') return 'AUX 明文';
+  return r.source || 'ZLOG';
+}
+function quality(r) {
+  if (r.diag_observed || r.opaque) return ['仅日志头', 'muted'];
+  if (r.incomplete_segments) return ['分段缺失', 'warn'];
+  if (r.truncated) return [r.rrc_prefix_type ? '仅前缀识别' : '载荷截断', 'warn'];
+  if (r.nas_encrypted && !r.nas_decrypted && r.layer !== 'RRC') return ['仅安全头 · 密文', 'warn'];
+  if (r.decoded === false) return ['未完整解码', 'warn'];
+  if (r.decoded !== true) return ['待解码', 'muted'];
+  if (r.nas_decrypted && r.layer !== 'RRC') return ['已解密', 'ok'];
+  return [r.layer === 'RRC' ? 'RRC 已解码' : '已解码', 'ok'];
+}
+function bearerLabel(b) {
+  return `PDU ${b.psi} → QFI ${b.qfi} → DRB ${b.drb} → LCID ${b.lcid}（组 ${b.group_id}）`;
+}
+function cellLabel(c) {
+  return c ? `C${c.index} · ${c.plmn} · PCI ${c.pci} / ${c.arfcn}` : '';
+}
+function evidence(r) {
+  return [source(r), quality(r)[0], r.parent_seq ? '对应容器 #' + r.parent_seq : '', r.diag_ambiguous ? 'DIAG 关联有歧义' : '',
+    cellLabel(r.radio_context), r.radio?.summary,
+    r.qfis?.length ? 'QFI ' + r.qfis.join(', ') : '',
+    r.copy_window === 'extended' ? '扩展窗字节一致' : '',
+    ...(r.bearer_chain || []).slice(0,3).map(bearerLabel),
+    r.candidate_parent_seq ? '同长候选：#' + r.candidate_parent_seq + ' 内嵌 ' + r.candidate_name + '（非正文匹配）' : '',
+    r.qxdm_backstep ? '基带时标回退' : r.clock_status === 'discontinuity' ? '新时钟段' : '',
+    r.clock_status === 'estimated' && num(r.modem_relative_us) != null ? '基带相对估计 ' + r.modem_relative_us / 1000 + ' ms' : '',
+    r.paired_plain_nas ? '时序关联 · 非解密' : r.inferred_name ? '流程推测' : ''].filter(Boolean).join(' · ');
+}
+
+// Names are only used after the decoder has confirmed the payload. Direction
+// and protocol must agree; names alone do not prove a completed transaction.
+const definitions = [];
+function define(layer, title, names, dirs, reject, kind, rat) {
+  definitions.push({layer, title, names, dirs, reject, kind, rat});
+}
+define('RRC','RRC 建链',['RRCSetupRequest','RRCSetup','RRCSetupComplete'],'udu','RRCReject','setup','NR');
+define('RRC','RRC 建链',['RRCConnectionRequest','RRCConnectionSetup','RRCConnectionSetupComplete'],'udu','RRCConnectionReject','setup','LTE');
+define('RRC','RRC 恢复',['RRCResumeRequest','RRCResume','RRCResumeComplete'],'udu','RRCReject','setup','NR');
+define('RRC','RRC 重建',['RRCReestablishmentRequest','RRCReestablishment','RRCReestablishmentComplete'],'udu',null,'setup','NR');
+define('RRC','RRC 重建',['RRCConnectionReestablishmentRequest','RRCConnectionReestablishment','RRCConnectionReestablishmentComplete'],'udu','RRCConnectionReestablishmentReject','setup','LTE');
+define('RRC','RRC 重配置',['RRCReconfiguration','RRCReconfigurationComplete'],'du',null,'tx','NR');
+define('RRC','RRC 重配置',['RRCConnectionReconfiguration','RRCConnectionReconfigurationComplete'],'du',null,'tx','LTE');
+define('RRC','AS 安全模式',['SecurityModeCommand','SecurityModeComplete'],'du','SecurityModeFailure','tx');
+define('RRC','UE 能力交换',['UECapabilityEnquiry','UECapabilityInformation'],'du',null,'tx');
+define('5GMM','5G 注册',['Registration request','Registration accept','Registration complete'],'udu','Registration reject');
+define('EMM','LTE 附着',['Attach request','Attach accept','Attach complete'],'udu','Attach reject');
+define('EMM','跟踪区更新',['Tracking area update request','Tracking area update accept'],'ud','Tracking area update reject');
+for (const l of ['5GMM','EMM']) {
+  define(l,'NAS 鉴权',['Authentication request','Authentication response'],'du','Authentication reject');
+  define(l,'NAS 安全模式',['Security mode command','Security mode complete'],'du','Security mode reject');
+  define(l,'身份识别',['Identity request','Identity response'],'du');
+}
+define('5GMM','业务请求',['Service request','Service accept'],'ud','Service reject');
+define('5GSM','PDU 会话建立',['PDU session establishment request','PDU session establishment accept'],'ud','PDU session establishment reject','session');
+define('5GSM','PDU 会话修改',['PDU session modification command','PDU session modification complete'],'du','PDU session modification command reject','session');
+define('5GSM','PDU 会话释放',['PDU session release command','PDU session release complete'],'du',null,'session');
+define('ESM','默认承载激活',['Activate default EPS bearer context request','Activate default EPS bearer context accept'],'du','Activate default EPS bearer context reject');
+
+function procedures(events) {
+  const active = new Map(), result = [];
+  for (const e of events) {
+    if (e.level !== 'ok' || e.ms == null) continue;
+    const name = normalize(e.name).replace(/^rrcresumerequest1$/, 'rrcresumerequest')
+      .replace(/^authentictionfailure$/, 'authenticationfailure');
+    if (e.layer === 'RRC' && ['rrcrelease','rrcconnectionrelease'].includes(name)) {
+      for (const [id, p] of active) if (p.rat === e.rat && (!e.cell || p.cell?.index === e.cell.index)) active.delete(id);
+    }
+    for (const d of definitions) {
+      if (e.layer !== d.layer || (d.rat && e.rat !== d.rat)) continue;
+      const authFailure = d.title === 'NAS 鉴权' && name === 'authenticationfailure';
+      const reject = authFailure || (!!d.reject && normalize(d.reject) === name);
+      const idx = reject ? d.names.length : d.names.findIndex(n => normalize(n) === name);
+      if (idx < 0) continue;
+      const dir = reject ? (authFailure || d.kind === 'tx' || d.layer === 'ESM' || d.title === 'NAS 安全模式' || /command reject/i.test(d.reject) ? 'u' : 'd') : d.dirs[idx];
+      if (e.direction !== (dir === 'u' ? 'uplink' : 'downlink')) continue;
+      let key = '', verifiable = true;
+      if (d.kind === 'tx') {
+        verifiable = e.tx != null;
+        key = verifiable ? '事务 ' + e.tx : '事务未知';
+      } else if (d.kind === 'session') {
+        verifiable = e.psi >= 1 && e.psi <= 15 && e.pti >= 0 && e.pti != null && e.pti < 255 &&
+          (d.title !== 'PDU 会话建立' || e.pti !== 0);
+        key = verifiable ? 'PSI ' + e.psi + ' / PTI ' + e.pti : '会话标识不足';
+      }
+      const id = [e.rat,d.layer,d.title,key,e.cell?.index ?? ''].join(':');
+      let p = active.get(id);
+      // NR RRCReject can follow setup or resume; do not invent a request.
+      if (reject && d.reject === 'RRCReject' && !p && d.title === 'RRC 建链' && active.has('NR:RRC:RRC 恢复::'+(e.cell?.index ?? ''))) continue;
+      if (!p || !verifiable || idx <= p.last || e.ms - p.start > (d.layer === 'RRC' ? 5000 : 15000) ||
+          (d.kind === 'setup' && idx === 2 && !reject && p.tx != null && p.tx !== e.tx)) {
+        p = {rat:e.rat,title:d.title,key,cell:e.cell,steps:[],missing:[],status:'partial',refs:[],
+          start:e.ms, duration:null, last:-1, radio:d.layer === 'RRC', seen:[]};
+        active.set(id,p); result.push(p);
+      }
+      if (d.kind === 'setup' && idx === 1) p.tx = e.tx;
+      if (reject && e.cause) p.cause = e.cause;
+      p.last = idx;
+      p.steps.push(e.name);
+      p.refs = [...new Set(p.refs.concat(e.seq,e.refs || []))];
+      p.seen[idx] = true;
+      p.missing = d.names.filter((n,i) => !p.seen[i] && (!reject || i === 0));
+      if (p.steps.length > 1) p.duration = e.ms - p.start;
+      if (reject) p.status = 'rejected';
+      else if (!p.missing.length && verifiable && (d.kind !== 'setup' || p.tx != null && p.tx === e.tx)) p.status = 'complete';
+      if (reject || idx === d.names.length-1) active.delete(id);
+      break;
+    }
+  }
+  return result;
+}
+
+function networkLabel(event) {
+  if (event.source === 'nas_snapshot') {
+    const reg = {registered:'已注册','not-registered':'未注册','not-registered-searching':'搜索中','registration-denied':'注册被拒'};
+    const ps = {attached:'已附着',detached:'已分离'};
+    return ['NAS 独立查询',reg[event.registration] || '状态未知',event.ps_attach ? 'PS '+(ps[event.ps_attach] || '未知') : '',event.rat,
+      Number.isSafeInteger(event.begin_us) ? `查询跨度 ${Math.round((event.at_us-event.begin_us)/1000)} ms` : ''].filter(Boolean).join(' · ');
+  }
+  if (event.source === 'wds_indication') {
+    const st = {connected:'已连接',disconnected:'已断开',suspended:'已挂起',authenticating:'认证中'};
+    return [`WDS 客户端 ${event.family} · ${st[event.status] || '未知状态'}`,
+      event.reason != null ? '原因码 ' + event.reason : '',
+      event.reason_text,event.verbose_code != null ? `详细原因 ${event.verbose_type}/${event.verbose_code}` : '',event.verbose_text].filter(Boolean).join(' · ');
+  }
+  const c = event.changes || {};
+  const ready = {ready4:'IPv4 句柄',ready6:'IPv6 句柄',ready46:'双栈句柄',ready:'已就绪',missing:'无会话文件',unknown:'状态未知'};
+  return [event.baseline ? '初始快照' : '状态变化', c.registered != null ? (c.registered ? 'NAS 已注册' : 'NAS 未注册') : '',
+    c.roaming != null ? (c.roaming ? '漫游' : '非漫游') : '', c.rat, c.pci != null ? 'PCI '+c.pci : '',
+    c.arfcn ? 'ARFCN '+c.arfcn : '', c.wds_session ? 'WDS · '+(ready[c.wds_session] || '未知') : '',
+    c.wan_up != null ? (c.wan_up ? 'WAN 就绪' : 'WAN 未就绪') : ''].filter(Boolean).join(' · ');
+}
+
+function buildFlow(items, status = {}) {
+  const cid = status.capture_id || (items.find(r => r.capture_id) || {}).capture_id;
+  const rows = items.filter(r => (!cid || r.capture_id === cid) && Number.isInteger(r.seq) && r.seq > 0);
+  const bySeq = new Map(rows.map(r => [r.seq,r]));
+  const stamp = r => num(r.recv_mono_us) ?? (num(r.recv_mono_ms) == null ? null : r.recv_mono_ms * 1000);
+  rows.sort((a,b) => (stamp(a) ?? Infinity) - (stamp(b) ?? Infinity) || a.seq-b.seq);
+  const origin = rows.length ? stamp(rows[0]) : null;
+  const events = [], merged = new Set();
+  let hiddenHeaders = 0, pending = 0;
+  for (const r of rows) {
+    if (r.decoded !== true || r.truncated || r.incomplete_segments) continue;
+    const copies = r.layer === 'RRC' ? (r.embedded_nas || []).flatMap(v => [v.direct_seq,v.inner_seq]) : [r.inner_seq];
+    for (const seq of copies) {
+      const direct = bySeq.get(seq);
+      if (direct && direct.parent_seq === r.seq && direct.rat === r.rat && direct.direction === r.direction && direct.decoded === true)
+        merged.add(direct.seq);
+    }
+  }
+  for (const r of rows) {
+    if (r.diag_observed || r.opaque) { hiddenHeaders++; continue; }
+    if (merged.has(r.seq)) continue;
+    if (r.decoded == null && !r.incomplete_segments && !r.truncated) pending++;
+    const ms = origin != null && stamp(r) != null ? (stamp(r)-origin)/1000 : null;
+    const refs = [], hints = [];
+    if (r.inferred_name) {
+      hints.push((r.paired_plain_nas ? '时序关联，非解密：' : '流程推测：') + r.inferred_name);
+      if (bySeq.has(r.inference_seq)) refs.push(r.inference_seq);
+    }
+    if (r.qxdm_backstep) hints.push('基带时标回退，保留接收顺序');
+    if (r.clock_status === 'discontinuity') hints.push('时钟跳变，从新时钟段重新校准');
+    if (r.diag_ambiguous) hints.push('DIAG 关联有歧义，不影响正文解码');
+    if (r.truncated) hints.push('已保留 ' + r.length + ' / ' + (r.declared_payload_len ?? '?') + ' B');
+    function event(v, layer, name, depth, src, links) {
+      const [label,level] = quality(v);
+      const e = {seq:r.seq,ms,rat:r.rat,direction:r.direction,layer,depth,source:src,cell:r.radio_context,
+        name:name || layer,level,quality:label,refs:links,channel:depth ? '' : r.channel,
+        hint:depth ? '' : hints.join(' · ')};
+      if (depth) e.parentSeq = r.seq;
+      if (!depth && level === 'ok') e.chain = r.bearer_chain;
+      if (level === 'ok' && (!v.inner_name || name === v.inner_name)) e.qfis = v.qfis;
+      if (v.copy_window === 'extended') e.hint = `扩展窗字节一致 · 接收差 ${Math.abs(v.copy_delta_us)/1000} ms`;
+      if (r.clock_status === 'estimated' && num(r.modem_relative_us) != null && r.clock_domain) {
+        e.domain = r.clock_domain + ' / ' + r.clock_epoch;
+        e.relativeUs = r.modem_relative_us;
+      }
+      if (depth === 1 && v.observation_link === 'candidate' && bySeq.get(v.observation_seq)?.candidate_parent_seq === r.seq) {
+        e.observationSeq = v.observation_seq;
+        e.hint = '同方向、长度相符的观测候选，未验证正文一致';
+      }
+      if (layer === 'RRC') {
+        e.tx = num(v.rrc_tx);
+        if (level === 'ok') {
+          if (v.radio?.summary) e.radio = v.radio;
+          if (/^paging$/i.test(name)) e.group='寻呼';
+          if (/^(mib|sib\d+|systemInformation.*)$/i.test(name)) e.group='广播';
+          if (/^measurementReport$/i.test(name)) e.group='测量';
+        }
+      } else if (!v.inner_name || name === v.inner_name) {
+        e.psi=num(v.psi);e.pti=num(v.pti);
+        if (v.cause_code != null) e.cause = layer + ' #' + v.cause_code + ' ' + (v.cause_text || '');
+      }
+      events.push(e);
+    }
+    function nas(v,depth,src,links) {
+      const layer = v.protocol || (['5GMM','5GSM','EMM','ESM'].includes(v.channel) ? v.channel : 'NAS');
+      event(v,layer,v.outer_name || v.name || 'NAS',depth,src,links);
+      if (v.decoded && !v.nas_encrypted && v.outer_name && v.inner_name) {
+        const copy = merged.has(v.inner_seq) ? bySeq.get(v.inner_seq) : null;
+        event(v,r.rat === 'NR' ? '5GSM' : 'ESM',v.inner_name,depth+1,
+          copy ? 'NAS 容器 + ' + source(copy) + ' · 字节一致' : 'NAS 容器',copy ? links.concat(copy.seq) : links);
+      }
+    }
+    if (r.layer === 'RRC') {
+      event(r,'RRC',r.rrc_name || r.rrc_prefix_type || r.name,0,source(r),refs);
+      if (r.decoded && !r.incomplete_segments && !r.truncated) for (const v of r.embedded_nas || []) {
+        const direct = merged.has(v.direct_seq) ? bySeq.get(v.direct_seq) : null;
+        nas(v,1,direct ? 'RRC 内嵌 + ' + source(direct) + ' · 字节一致' : 'RRC 内嵌',direct ? [direct.seq] : []);
+      }
+    } else nas(r,0,source(r),refs);
+  }
+  const counts = {decoded:0, embedded:0, candidates:0, partial:0, protected:0};
+  for (const r of rows) {
+    if (r.evidence === 'decoded' || r.evidence === 'decrypted') counts.decoded++;
+    if (r.truncated || r.incomplete_segments) counts.partial++;
+    if (r.candidate_parent_seq) counts.candidates++;
+    for (const c of r.embedded_nas || []) {
+      if (c.evidence === 'embedded' && !c.direct_seq) counts.embedded++;
+      if (c.evidence === 'protected') counts.protected++;
+    }
+  }
+  const network = rows.flatMap(r => (r.network_events || []).filter(n => Number.isSafeInteger(n.at_us)).map(n => ({
+    ms: origin == null ? null : (n.at_us-origin)/1000, label:networkLabel(n), indication:n.source==='wds_indication'
+  }))).sort((a,b)=>a.ms-b.ms);
+  const evicted = rows.reduce((n,r)=>n+(r.network_evicted || 0),0);
+  return {events,network,evicted,procedures:procedures(events),rawCount:rows.length,hiddenHeaders,pending,total:status.count || rows.length,counts,status};
+}
+
+// Presentation only. Never infer procedures from a mixture of clock domains.
+function timeline(events, mode) {
+  if (!mode || mode === 'host') return events;
+  if (mode === 'seq') return events.slice().sort((a,b) => a.seq-b.seq);
+  return events.filter(e => e.domain === mode).map(e => ({...e,ms:e.relativeUs/1000}))
+    .sort((a,b) => a.ms-b.ms || a.seq-b.seq);
+}
+
+function renderFlow(root, model, openDetail) {
+  if (!root) return;
+  const doc = root.ownerDocument || document;
+  if (!doc.getElementById('u60-p2-flow-style')) {
+    const style = doc.createElement('style');
+    style.id = 'u60-p2-flow-style';
+    style.textContent = `
+.u60-p2-flow{--paper:#fff;--soft:#f4f7fb;--ink:#182946;--dim:#536680;--line:#dbe3ee;--accent:#195cc2;--tint:#e9f1ff;--good:#06705b;--warn:#a04a09;--hint:#7945ae;--clock:96px;min-width:0;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:13px;font:13px/1.5 system-ui,sans-serif;overflow:hidden;container-type:inline-size;text-align:left;white-space:normal}
+@media(prefers-color-scheme:dark){:root:not([data-darkmode="false"]):not([data-theme="light"]) .u60-p2-flow{--paper:#162237;--soft:#101a2d;--ink:#e8eefb;--dim:#a9bcd4;--line:#33445c;--accent:#8ebcff;--tint:#223d62;--good:#60dac1;--warn:#ffc080;--hint:#ccacff}}
+:is([data-darkmode="true"],[data-theme="dark"],.dark) .u60-p2-flow{--paper:#162237;--soft:#101a2d;--ink:#e8eefb;--dim:#a9bcd4;--line:#33445c;--accent:#8ebcff;--tint:#223d62;--good:#60dac1;--warn:#ffc080;--hint:#ccacff}
+.u60-p2-flow *{box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+.u60-p2-flow .fp-top{padding:14px;display:grid;gap:10px}
+.u60-p2-flow .fp-network{border-left:3px solid var(--good);padding:6px 10px;background:var(--soft);max-height:170px;overflow:auto}
+.u60-p2-flow .fp-network summary{font-weight:600;cursor:pointer;color:var(--good)}
+.u60-p2-flow .fp-bar,.u60-p2-flow .fp-meta,.u60-p2-flow .fp-tools{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+.u60-p2-flow .fp-bar{justify-content:space-between}
+.u60-p2-flow .fp-dim,.u60-p2-flow .fp-meta{font-size:12px;color:var(--dim)}
+.u60-p2-flow .fp-heading{font-size:15px;font-weight:700}
+.u60-p2-flow .fp-btn{appearance:none;box-shadow:none;cursor:pointer;display:inline-block;vertical-align:middle;margin:0;border:1px solid var(--line);background:var(--paper);color:var(--accent);padding:5px 9px;min-height:28px;border-radius:7px;font:600 12px/1.4 system-ui,sans-serif;white-space:normal;text-transform:none;letter-spacing:normal;max-width:100%;width:auto;height:auto;text-align:center}
+.u60-p2-flow .fp-btn:hover:not(:disabled),.u60-p2-flow .fp-btn[aria-pressed=true]{background:var(--tint);border-color:var(--accent)}
+.u60-p2-flow .fp-btn:disabled{opacity:.42;cursor:default}
+.u60-p2-flow .fp-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.u60-p2-flow .fp-btn.fp-ref{padding:1px 5px;min-height:24px;border-color:transparent;background:var(--tint);font-variant-numeric:tabular-nums}
+.u60-p2-flow .fp-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:8px}
+.u60-p2-flow .fp-card{display:flex;flex-direction:column;align-items:stretch;padding:10px;gap:5px;border:1px solid var(--line);border-radius:10px;background:var(--soft)}
+.u60-p2-flow .fp-card.fp-active{border-color:var(--accent);background:var(--tint)}
+.u60-p2-flow .fp-card .fp-tools{margin-top:auto;gap:5px}
+.u60-p2-flow .fp-ok{color:var(--good)}.u60-p2-flow .fp-warn{color:var(--warn)}.u60-p2-flow .fp-hint{color:var(--hint)}.u60-p2-flow .fp-muted{color:var(--dim)}
+.u60-p2-flow .fp-list{max-height:68vh;overflow:auto;overscroll-behavior:contain;position:relative;scrollbar-gutter:stable;overflow-anchor:none}
+.u60-p2-flow .fp-row,.u60-p2-flow .fp-axis{display:grid;grid-template-columns:var(--clock) minmax(0,1fr);border-top:1px solid var(--line)}
+.u60-p2-flow .fp-axis{position:sticky;top:0;z-index:2;text-align:center;background:var(--soft);border-bottom:1px solid var(--line);font-size:12px;font-weight:650;padding:9px 0;align-items:center}
+.u60-p2-flow .fp-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center}
+.u60-p2-flow .fp-time{background:var(--soft);font-size:12px;color:var(--dim);padding:8px;text-align:right;font-variant-numeric:tabular-nums;border-right:1px solid var(--line)}
+.u60-p2-flow .fp-time strong{display:block;color:var(--ink);font-size:12px}
+.u60-p2-flow .fp-time .fp-ref{margin-top:5px}
+.u60-p2-flow .fp-track{position:relative;height:25px;background-image:linear-gradient(90deg,transparent calc(50% - .5px),var(--line) calc(50% - .5px),var(--line) calc(50% + .5px),transparent calc(50% + .5px));background-size:25% 100%}
+.u60-p2-flow .fp-arrow{position:absolute;top:12px;left:12.5%;border-top:2px solid currentColor;color:var(--accent)}
+.u60-p2-flow .fp-nas .fp-arrow{color:var(--good)}
+.u60-p2-flow .fp-arrow::before,.u60-p2-flow .fp-arrow::after{content:'';position:absolute}
+.u60-p2-flow .fp-arrow::before{left:-3px;top:-4px;width:6px;height:6px;background:currentColor;border-radius:50%}
+.u60-p2-flow .fp-arrow::after{right:-1px;top:-5px;border-left:7px solid currentColor;border-block:4px solid transparent}
+.u60-p2-flow .fp-downlink{transform:scaleX(-1)}
+.u60-p2-flow .fp-arrow.fp-unknown{border-top-style:dashed;color:var(--dim)}
+.u60-p2-flow .fp-unknown::before,.u60-p2-flow .fp-unknown::after{display:none}
+.u60-p2-flow .fp-body{margin:0 12px 9px;padding-left:9px;border-left:3px solid var(--accent)}
+.u60-p2-flow .fp-nas .fp-body{border-color:var(--good)}
+.u60-p2-flow .fp-child .fp-body{border-left-style:dotted;margin-left:24px}
+.u60-p2-flow .fp-title{font-weight:650;font-size:13px;line-height:1.45}
+.u60-p2-flow .fp-layer{font-size:11px;color:var(--accent);font-weight:700}
+.u60-p2-flow .fp-nas .fp-layer{color:var(--good)}
+.u60-p2-flow .fp-meta{gap:3px 7px;margin-top:4px}
+.u60-p2-flow .fp-footer{padding:10px 14px;border-top:1px solid var(--line)}
+.u60-p2-flow .fp-empty{padding:32px 14px;text-align:center;background:var(--soft);color:var(--dim)}
+@container(max-width:520px){.u60-p2-flow .fp-row,.u60-p2-flow .fp-axis{--clock:72px}.u60-p2-flow .fp-axis,.u60-p2-flow .fp-time,.u60-p2-flow .fp-time strong{font-size:11px}.u60-p2-flow .fp-time{padding:8px 4px}.u60-p2-flow .fp-body{margin-right:7px;margin-left:7px}.u60-p2-flow .fp-child .fp-body{margin-left:14px}.u60-p2-flow .fp-top{padding:10px}.u60-p2-flow .fp-cards{grid-template-columns:1fr}}
+`;
+    doc.head.appendChild(style);
+  }
+  const state = root.__u60FlowState || (root.__u60FlowState = {
+    page: 0, procPage: 0, selected: '', fold: true, expanded: new Set()
+  });
+  const events = model.events || [], procedures = model.procedures || [];
+  const pageSize = 32, cardSize = root.clientWidth < 560 ? 1 : root.clientWidth < 835 ? 2 : 3;
+  function el(tag, cls, text) {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = String(text);
+    return node;
+  }
+  function add(parent, tag, cls, text) {
+    const node = el(tag, cls, text);
+    parent.appendChild(node);
+    return node;
+  }
+  function button(parent, text, action, key, pressed) {
+    const b = add(parent, 'button', 'fp-btn', text);
+    b.type = 'button';
+    b.onclick = action;
+    if (key) b.dataset.flowKey = key;
+    if (pressed != null) b.setAttribute('aria-pressed', String(pressed));
+    return b;
+  }
+  function ref(parent, seq, label, key) {
+    if (!Number.isInteger(seq) || seq < 1) return;
+    const b = button(parent, (label || '') + '#' + seq, () => openDetail(seq), key + ':' + seq);
+    b.classList.add('fp-ref');
+    b.title = '查看原始记录 #' + seq;
+  }
+  function refs(parent, ids, key) {
+    const unique = [...new Set(ids || [])];
+    if (!unique.length) return;
+    const expanded = state.expanded.has(key);
+    for (const id of unique.slice(0, expanded ? unique.length : 4)) ref(parent, id, '', key);
+    if (unique.length > 4) button(parent, expanded ? '收起关联' : '另 ' + (unique.length - 4) + ' 条', () => toggle(key), key);
+  }
+  function toggle(key) {
+    if (state.expanded.has(key)) state.expanded.delete(key); else state.expanded.add(key);
+    draw();
+  }
+  function procKey(p) { return JSON.stringify([p.rat, p.title, p.key, (p.refs || [])[0]]); }
+  function ms(n) { return Number.isFinite(n) ? Math.round(n*1000)/1000 + ' ms' : '—'; }
+  function nav(parent, prop, pages) {
+    const bar = add(parent, 'div', 'fp-tools');
+    const go = delta => { state[prop] += delta; draw(prop === 'page'); };
+    button(bar, '上一页', () => go(-1), prop + '-prev').disabled = !state[prop];
+    add(bar, 'span', 'fp-dim', (state[prop] + 1) + ' / ' + pages);
+    button(bar, '下一页', () => go(1), prop + '-next').disabled = state[prop] >= pages - 1;
+  }
+  function draw(resetScroll) {
+    const oldList = root.querySelector('.fp-list');
+    const y = !resetScroll && oldList ? oldList.scrollTop : 0;
+    const focus = root.contains(doc.activeElement) && doc.activeElement.dataset.flowKey;
+    const box = el('div', 'u60-p2-flow');
+    const top = add(box, 'div', 'fp-top');
+    const selected = state.selected && procedures.find(p => procKey(p) === state.selected);
+    if (!selected) state.selected = '';
+    const head = add(top, 'div', 'fp-bar');
+    add(head, 'span', 'fp-heading', '流程摘要 · ' + procedures.length);
+    const pages = Math.max(1, Math.ceil(procedures.length / cardSize));
+    state.procPage = Math.min(state.procPage, pages - 1);
+    if (pages > 1) nav(head, 'procPage', pages);
+    if (procedures.length) {
+      const cards = add(top, 'div', 'fp-cards');
+      for (const p of procedures.slice(state.procPage * cardSize, (state.procPage + 1) * cardSize)) {
+        const key = procKey(p), active = p === selected;
+        const card = add(cards, 'div', 'fp-card' + (active ? ' fp-active' : ''));
+        const bar = add(card, 'div', 'fp-bar');
+        add(bar, 'strong', '', [p.rat, p.title, p.key].filter(x => x != null && x !== '').join(' · '));
+        const status = p.status === 'complete' ? ['ok', '步骤齐全'] : p.status === 'rejected' ? ['warn', p.title === '5G 注册' ? '本次尝试被拒' : '观测到拒绝或失败'] : ['hint', '部分可见'];
+        if (p.cell) add(card,'div','fp-dim',cellLabel(p.cell));
+        if (p.status === 'rejected' && p.title === '5G 注册') add(card,'div','fp-dim','仅表示此处收到拒绝消息。设备最终驻网状态请对照 NAS 独立查询。');
+        add(bar, 'span', 'fp-' + status[0], status[1]);
+        if (p.steps?.length) add(card, 'div', '', p.steps.join(' → '));
+        if (p.cause) add(card, 'div', 'fp-warn', p.cause);
+        if (p.missing?.length) add(card, 'div', 'fp-dim', '未观测：' + p.missing.join('、'));
+        if (Number.isFinite(p.duration)) add(card, 'div', 'fp-dim', '观测跨度 ' + ms(p.duration));
+        const controls = add(card, 'div', 'fp-tools');
+        button(controls, active ? '显示全部' : '只看此流程', () => {
+          state.selected = active ? '' : key; state.page = 0; draw(true);
+        }, 'filter:' + key, active);
+        refs(controls, p.refs, 'proc:' + key);
+      }
+    } else if (events.length) add(top, 'div', 'fp-dim', '还没有可识别的流程，以下按接收时间展示。');
+    const filter = selected ? new Set(selected.refs || []) : null;
+    const domains = [...new Set(events.map(e => e.domain).filter(Boolean))];
+    if (!domains.includes(state.timeline) && state.timeline !== 'seq') state.timeline = 'host';
+    const shown = timeline(events, state.timeline);
+    const rows = [];
+    let prev = null, visible = 0, run = null;
+    for (const e of shown) {
+      if (filter && !filter.has(e.seq) && !filter.has(e.parentSeq) && !(e.refs || []).some(id => filter.has(id))) continue;
+      visible++;
+      const group = state.fold && e.group && !e.depth && !e.parentSeq ? [e.cell?.index,e.group,e.rat,e.layer,e.channel,e.direction,e.name,e.quality,e.source,e.radio?.measurement?.id,e.radio?.match?.report_seq].join('|') : '';
+      const item = { e, prev, group, foldKey: 'batch:' + e.seq, count: 1, end: e.ms };
+      if (group && run && run.group === group) {
+        run.count++; run.end = e.ms;
+        if (run.expanded) rows.push(item);
+      } else {
+        run = item;
+        run.expanded = group && state.expanded.has(item.foldKey);
+        rows.push(item);
+      }
+      prev = e.ms;
+    }
+    const notes = ['原始记录 ' + (model.rawCount || 0) + (model.total > model.rawCount ? ' / ' + model.total : ''), '流程事件 ' + visible];
+    if (model.hiddenHeaders) notes.push('仅日志头 ' + model.hiddenHeaders + ' 条未绘制');
+    if (model.pending) notes.push('待解码 ' + model.pending);
+    add(top, 'div', 'fp-dim', notes.join(' · '));
+    const s = model.status || {}, c = model.counts;
+    if (model.network?.length) {
+      const net = add(top,'details','fp-network');
+      net.open = !state.networkClosed;
+      net.ontoggle = () => { if (root.contains(net)) state.networkClosed = !net.open; };
+      add(net,'summary','',`网络状态 · ${model.network.length} 条` + (model.evicted ? `（淘汰 ${model.evicted} 条）` : ''));
+      add(net,'div','fp-dim','主机相对时间，负值早于当前窗口。状态采样和 WDS 通知不是空口消息，不参与流程判定。');
+      for (const n of model.network) add(net,'div','',`${ms(n.ms)} · ${n.indication ? '通知' : '采样'} · ${n.label}`);
+    }
+    if (c) add(top, 'div', 'fp-dim', `窗口已解码 ${c.decoded} · 截断或缺片 ${c.partial} · 内嵌无直接副本 ${c.embedded} · 内嵌密文 ${c.protected} · 仅头候选 ${c.candidates}`);
+    if (s.scheduler_effective) {
+      const sched = `调度 ${s.scheduler_effective} / ${s.scheduler_priority}` + (s.scheduler_set_rc > 0 ? `，申请失败 rc=${s.scheduler_set_rc}` : '');
+      add(top, 'div', 'fp-dim', sched + ` · 全场 B821 198–202 ms：${s.b821_cadence_200ms}/${s.b821_pairs}，排除寻呼 ${s.b821_non_pcch_cadence_200ms}/${s.b821_non_pcch_pairs} · 时标回退 ${s.b821_qxdm_backsteps}`);
+    }
+    const domainView = domains.includes(state.timeline);
+    add(top, 'div', 'fp-dim', (domainView ? `仅显示同域已校准估计，隐藏 ${events.length-shown.length} 项。` :
+      state.timeline === 'seq' ? '按记录序号，时间仍为主机接收时间。' : '按本窗口接收时间排列。') + '摘要始终按接收归组，核心网为逻辑对端，缺步骤不等于失败。');
+    const tools = add(top, 'div', 'fp-tools');
+    const select = add(tools, 'select', '');
+    select.setAttribute('aria-label','时间轴');
+    for (const [key,label] of [['host','主机接收'],['seq','原始序号'],...domains.map(d => [d,'基带估计 · '+d])]) {
+      const opt = add(select,'option','',label); opt.value = key;
+    }
+    select.value = state.timeline;
+    select.onchange = () => {state.timeline = select.value;state.page = 0;state.expanded.clear();draw(true);};
+    if (selected) button(tools, '取消筛选 · ' + selected.title, () => { state.selected = ''; state.page = 0; draw(true); }, 'clear');
+    button(tools, state.fold ? '展开重复消息' : '折叠寻呼、广播与测量', () => {
+      state.fold = !state.fold; state.page = 0; state.expanded.clear(); draw(true);
+    }, 'fold', state.fold);
+    const count = Math.max(1, Math.ceil(rows.length / pageSize));
+    state.page = Math.min(state.page, count - 1);
+    if (count > 1) nav(tools, 'page', count);
+    if (!rows.length) add(box, 'div', 'fp-empty', selected ? '当前窗口未找到关联消息，请取消筛选。' : model.pending ? '正在解码，稍后会显示时序。' : model.hiddenHeaders ? '只有 DIAG 日志头，无法还原信令正文。' : '暂无可绘制的信令，请先开始采集。');
+    const list = add(box, 'div', 'fp-list');
+    if (rows.length) {
+      const axis = add(list, 'div', 'fp-axis');
+      add(axis, 'span', '', '相对时间');
+      const cols = add(axis, 'div', 'fp-cols');
+      for (const h of ['UE','gNB / eNB','AMF / MME','SMF']) add(cols, 'span', '', h);
+    }
+    for (const row of rows.slice(state.page * pageSize, (state.page + 1) * pageSize)) {
+      const e = row.e, rrc = e.layer === 'RRC', nr = e.rat === 'NR';
+      const target = rrc ? 1 : nr && e.layer === '5GSM' ? 3 : 2;
+      const peer = rrc ? (nr ? 'gNB' : 'eNB') : target === 3 ? 'SMF' : nr ? 'AMF' : 'MME';
+      const dir = e.direction === 'uplink' ? 'uplink' : e.direction === 'downlink' ? 'downlink' : 'unknown';
+      const arrow = dir === 'uplink' ? 'UE → ' + peer : dir === 'downlink' ? peer + ' → UE' : '方向未知';
+      const line = add(list, 'div', 'fp-row' + (rrc ? '' : ' fp-nas') + (e.depth ? ' fp-child' : ''));
+      const time = add(line, 'div', 'fp-time');
+      add(time, 'strong', '', ms(e.ms));
+      if (Number.isFinite(row.prev) && Number.isFinite(e.ms)) add(time, 'div', '', 'Δ ' + ms(e.ms - row.prev));
+      ref(time, e.seq, '', 'seq:' + e.layer + ':' + e.depth);
+      const right = add(line, 'div', '');
+      const track = add(right, 'div', 'fp-track');
+      const shaft = add(track, 'div', 'fp-arrow fp-' + dir);
+      shaft.style.width = (target * 25) + '%';
+      const body = add(right, 'div', 'fp-body');
+      if (e.depth > 1) body.style.marginLeft = '34px';
+      add(body, 'div', 'fp-layer', [e.rat, e.layer, arrow, e.channel, cellLabel(e.cell)].filter(Boolean).join(' · '));
+      add(body, 'div', 'fp-title', (e.depth ? '↳ ' : '') + e.name);
+      const meta = add(body, 'div', 'fp-meta');
+      if (e.quality) add(meta, 'strong', 'fp-' + (['ok','warn','hint','muted'].includes(e.level) ? e.level : 'muted'), e.quality);
+      if (e.source) add(meta, 'span', '', e.source);
+      for (const [key, label] of [['tx','事务'],['psi','PSI'],['pti','PTI']]) if (e[key] != null) add(meta, 'span', '', label + ' ' + e[key]);
+      if (e.cause != null) add(meta, 'span', 'fp-warn', '原因：' + e.cause);
+      ref(meta, e.parentSeq, '父记录 ', 'parent:' + e.seq);
+      ref(meta, e.observationSeq, '仅头候选 ', 'observation:' + e.seq);
+      refs(meta, (e.refs || []).filter(id => id !== e.seq && id !== e.parentSeq), 'refs:' + e.seq + ':' + e.depth);
+      if (row.count > 1) button(meta, row.expanded ? '收起本组' : '×' + row.count + ' · 至 ' + ms(row.end) + ' · 展开', () => toggle(row.foldKey), row.foldKey);
+      if (e.hint) add(body, 'div', 'fp-hint', e.hint);
+      if (e.qfis?.length) add(meta,'span','','QFI '+e.qfis.join(', '));
+      for (const b of e.chain || []) {
+        const chain = add(body,'div','fp-network');
+        add(chain,'strong','',bearerLabel(b));
+        add(chain,'div','fp-dim','配置关联，非激活确认');
+        refs(chain,[...new Set([b.qfi_seq,b.drb_seq,b.lcid_seq])].filter(Number.isInteger),'bearer:'+e.seq+':'+b.drb+':'+b.lcid);
+      }
+      if (e.radio) {
+        const info = e.radio, key = 'radio:' + e.seq;
+        const panel = add(body,'details','fp-network');
+        panel.open = state.expanded.has(key);
+        panel.ontoggle = () => {
+          if (root.contains(panel)) panel.open ? state.expanded.add(key) : state.expanded.delete(key);
+        };
+        add(panel,'summary','',info.summary);
+        if (info.compact) add(panel,'div','fp-dim','列表已精简，点击记录序号查看完整无线详情。');
+        const rule = v => [v.event, v.ttt_ms != null ? `TTT ${v.ttt_ms} ms` : '',
+          v.interval_ms != null ? `间隔 ${v.interval_ms} ms` : '', v.amount,
+          v.hysteresis_db != null ? `迟滞 ${v.hysteresis_db} dB` : '', v.offset_db != null ? `偏移 ${v.offset_db} dB` : '',
+          ...(v.thresholds || []).map(t => `${t.quantity || t.field} 门限索引 ${t.raw}`)].filter(Boolean).join(' · ');
+        if (info.match) {
+          add(panel,'div','',`已观测配置关联 · ${rule(info.match)}，不代表实测触发条件已满足`);
+          if (info.match.observed_gap_us != null) add(panel,'div','fp-dim',`距上一同配置报告 #${info.match.previous_seq}：${ms(info.match.observed_gap_us/1000)}，接收间隔与配置差 ${ms(info.match.interval_delta_us/1000)}，不据此判定漏报`);
+          refs(panel,[info.match.link_seq,info.match.object_seq,info.match.report_seq],key+':cfg');
+        } else if (info.measurement) add(panel,'div','fp-dim','当前窗口无完整配置映射，不能确认触发事件');
+        for (const ob of info.config?.objects || []) add(panel,'div','',`对象 ${ob.id} · ${ob.rat || '未知制式'} · ARFCN ${ob.arfcn ?? '未知'}`);
+        for (const v of info.config?.reports || []) add(panel,'div','',`规则 ${v.id} · ${rule(v) || '未识别'}`);
+        for (const v of info.config?.links || []) add(panel,'div','',`measId ${v.id} → 对象 ${v.object_id} / 规则 ${v.report_id}`);
+        const quantities = v => ['rsrp','rsrq','sinr'].filter(k => v[k+'_range']).map(k => `${k.toUpperCase()} ${v[k+'_range']} (${v[k]})`).join(' · ');
+        for (const c of info.measurement?.cells || []) {
+          add(panel,'div','',`${({serving:'服务',neighbor:'邻区',best:'最佳邻区'})[c.role]} · ${c.rat} ${c.ref} · PCI ${c.pci ?? '未知'} · ${quantities(c)}`);
+          for (const b of c.beams || []) add(panel,'div','fp-dim',`↳ ${c.ref} #${b.index} · ${quantities(b)}`);
+        }
+        if (info.measurement?.partial) add(panel,'div','fp-dim','小区或波束已限量展示，完整内容请查看原始详情');
+        for (const g of info.groups || []) {
+          for (const v of g.logical_channels || []) add(panel,'div','',`LCID ${v.lcid} → DRB ${v.drb}`);
+          for (const c of g.scells || []) add(panel,'div','',`SCell #${c.index} · PCI ${c.pci ?? '未知'} · ARFCN ${c.arfcn ?? '未知'}`);
+          if (g.sync) add(panel,'div','fp-dim',`同步重配置 · T304 ${g.t304 || '未知'}，不等于切换完成`);
+        }
+        for (const b of info.bearers || []) add(panel,'div','',`DRB ${b.id} · PDU ${b.psi ?? '—'} · QFI 添加 ${(b.qfi_add || []).join(',') || '—'} / 释放 ${(b.qfi_release || []).join(',') || '—'}`);
+      }
+    }
+    if (count > 1) nav(add(box, 'div', 'fp-footer'), 'page', count);
+    root.replaceChildren(box);
+    list.scrollTop = y;
+    if (focus) {
+      const target = Array.from(root.querySelectorAll('[data-flow-key]')).find(b => b.dataset.flowKey === focus);
+      if (target && !target.disabled) target.focus({ preventScroll: true });
+    }
+  }
+  draw();
+}
+
+// Switch views without issuing any per-record detail requests. The existing
+// raw list owns its own filters; the diagram uses the whole current window.
+function mount(root, raw, items, status, openDetail) {
+  if (!root || !raw) return;
+  let ui = root.__flowUI;
+  if (!ui) {
+    const doc = root.ownerDocument;
+    const bar = doc.createElement('div');
+    bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px';
+    const plot = doc.createElement('div');
+    ui = root.__flowUI = {plot, buttons:[], tab:0};
+    ['信令时序图','原始记录'].forEach((name, index) => {
+      const button = doc.createElement('button');
+      button.type = 'button'; button.textContent = name;
+      button.style.cssText = 'cursor:pointer;flex:1;min-width:100px;max-width:180px;border:1px solid #7187a6;border-radius:8px;padding:7px;font:600 13px system-ui;height:auto';
+      button.onclick = () => { ui.tab = index; ui.update(); };
+      ui.buttons.push(button); bar.appendChild(button);
+    });
+    root.append(bar,plot);
+  }
+  ui.update = () => {
+    const show = ui.tab === 0;
+    ui.buttons.forEach((b,i) => {
+      b.style.background = i === ui.tab ? '#2158ad' : 'transparent';
+      b.style.color = i === ui.tab ? 'white' : 'inherit';
+      b.setAttribute('aria-pressed', String(i === ui.tab));
+    });
+    raw.style.display = show ? 'none' : '';
+    ui.plot.hidden = !show;
+    if (!show) return;
+    const cid = status.capture_id || items[0]?.capture_id;
+    if (ui.cid !== cid) { ui.cid = cid; delete ui.plot.__u60FlowState; ui.signature = null; }
+    const signature = JSON.stringify([cid,status.count,status.scheduler_effective,status.b821_pairs,items]);
+    if (signature === ui.signature) return;
+    const model = buildFlow(items, status);
+    renderFlow(ui.plot,model,seq => openDetail(seq,cid));
+    ui.signature = signature;
+  };
+  ui.update();
+}
+const api = {buildFlow,source,quality,evidence,mount,renderFlow,timeline};
+if (typeof module !== 'undefined' && module.exports) module.exports = api;
+else global.U60SignalFlow = api;
+})(typeof window === 'undefined' ? globalThis : window);

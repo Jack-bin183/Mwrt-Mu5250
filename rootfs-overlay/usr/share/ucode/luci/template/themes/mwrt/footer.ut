@@ -1,0 +1,17 @@
+{#
+  mwrt — Apple Light-Skeuomorphic Frosted Glass Theme Footer
+-#}
+				</div>
+			</main>
+		</div>
+	</div>
+
+	<script>
+		var luciLocation = {{ ctx.path }};
+		if (window.L && L.env && window.__mwrtJsVer) L.env.resource_version = window.__mwrtJsVer;
+		L.require('menu-mwrt');
+		if (['admin-status', 'admin-status-overview', ''].includes(document.body.dataset.page))
+			L.require('argon-overview');
+	</script>
+</body>
+</html>

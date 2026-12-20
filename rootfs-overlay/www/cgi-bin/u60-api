@@ -1,0 +1,547 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-3.0-or-later
+// /www/cgi-bin/u60-api: Authenticated JSON RPC gateway for U60 Pro Mobile WebApp (/u60/)
+//                       Validates OpenWrt rpcd ubus sessions (supports both sysauth_u60 and LuCI sysauth_http!).
+
+import * as fs from 'fs';
+import * as ubus from 'ubus';
+import { REMEMBER_MAX_AGE, remember_register, remember_restore, remember_revoke } from 'luci.u60_remember';
+
+const MY_PID = fs.readlink('/proc/self') || ('' + time());
+let extra_auth_hdr = '';
+
+const STATUS_MAP = {
+	'200': '200 OK',
+	'400': '400 Bad Request',
+	'401': '401 Unauthorized',
+	'403': '403 Forbidden',
+	'404': '404 Not Found',
+	'405': '405 Method Not Allowed',
+	'413': '413 Payload Too Large',
+	'416': '416 Range Not Satisfiable',
+	'429': '429 Too Many Requests',
+	'500': '500 Internal Server Error'
+};
+
+function respond(code, obj, extra_headers) {
+	let status_txt = STATUS_MAP['' + code] || '400 Bad Request';
+	print(`Status: ${status_txt}\r\n`);
+	print(`Content-Type: application/json; charset=utf-8\r\n`);
+	print(`Cache-Control: no-store, no-cache, must-revalidate\r\n`);
+	if (extra_auth_hdr) print(extra_auth_hdr);
+	if (extra_headers) print(extra_headers);
+	print(`\r\n`);
+	print(sprintf('%J\n', obj));
+	exit(0);
+}
+
+function safe_json(raw, fallback) {
+	if (type(raw) != 'string' || length(trim(raw)) == 0)
+		return fallback;
+	try {
+		let v = json(raw);
+		return v ?? fallback;
+	} catch (e) {
+		return fallback;
+	}
+}
+
+function url_decode(s) {
+	if (!s) return '';
+	let t = replace(s, /\+/g, ' ');
+	return replace(t, /%([0-9a-fA-F]{2})/g, function(_, h) {
+		return chr(hex(h));
+	});
+}
+
+function parse_query(qs) {
+	let out = {};
+	for (let pair in split(qs || '', '&')) {
+		let kv = split(pair, '=', 2);
+		if (length(kv) >= 1 && length(kv[0]) > 0)
+			out[url_decode(kv[0])] = url_decode(kv[1] || '');
+	}
+	return out;
+}
+
+function parse_cookies(hdr) {
+	let out = {};
+	for (let part in split(hdr || '', ';')) {
+		let kv = split(trim(part), '=', 2);
+		if (length(kv) == 2) out[kv[0]] = kv[1];
+	}
+	return out;
+}
+
+function sq(v) {
+	return "'" + replace('' + (v ?? ''), /'/g, "'\\''") + "'";
+}
+
+function sh_json(cmd) {
+	let p = fs.popen(cmd + ' 2>/dev/null', 'r');
+	if (!p) return { ok: false, error: 'popen failed' };
+	let raw = p.read('all') || '';
+	p.close();
+	let v = safe_json(raw, null);
+	return (type(v) == 'object') ? v : { ok: false, raw: trim(raw) };
+}
+
+let q = parse_query(getenv('QUERY_STRING') || '');
+let method = getenv('REQUEST_METHOD') || 'GET';
+let clen = int(getenv('CONTENT_LENGTH') || '0', 10);
+if (clen > 65536) {
+	respond(413, { ok: false, error: 'Payload too large' });
+}
+let body_raw = '';
+if (method == 'POST' && clen > 0) {
+	let chunks = [];
+	let got = 0;
+	while (got < clen) {
+		let part = fs.stdin.read(clen - got);
+		if (!part || length(part) == 0) break;
+		push(chunks, part);
+		got += length(part);
+	}
+	body_raw = join('', chunks);
+}
+let body = safe_json(body_raw, {});
+if (type(body) != 'object') body = {};
+let action = q.action || body.action || 'status';
+
+let conn = ubus.connect();
+if (!conn) respond(500, { ok: false, error: 'ubus unavailable' });
+
+if (action == 'login') {
+	if (method != 'POST') respond(405, { ok: false, error: 'Method Not Allowed' });
+	let peer_ip = getenv('REMOTE_ADDR') || 'local';
+	let rl_path = '/tmp/.u60-login-rl.json';
+	let rl_tmp  = `${rl_path}.tmp.${MY_PID}`;
+	let now_s = time();
+	let rl = safe_json(fs.readfile(rl_path), {});
+	if (type(rl) != 'object') rl = {};
+	for (let k, v in rl) {
+		if (!v || (now_s - int(v.ts || 0, 10)) > 60) delete rl[k];
+	}
+	let cur_rl = rl[peer_ip] || { cnt: 0, ts: now_s };
+	if (int(cur_rl.cnt || 0, 10) >= 8 && (now_s - int(cur_rl.ts || 0, 10)) <= 60) {
+		respond(429, { ok: false, error: '登录尝试过于频繁，请 1 分钟后再试' });
+	}
+
+	let user = body.username || 'admin';
+	let pass = body.password || '';
+	let remember = (body.remember === true || body.remember == 1 || body.remember == '1');
+	let ttl = remember ? 0 : 86400;
+	let actual_user = user;
+	let res = conn.call('session', 'login', { username: user, password: pass, timeout: ttl });
+	if (!res || !res.ubus_rpc_session) {
+		// Also check root alias if admin typed
+		if (user == 'admin') {
+			res = conn.call('session', 'login', { username: 'root', password: pass, timeout: ttl });
+			if (res && res.ubus_rpc_session)
+				actual_user = 'root';
+		}
+	}
+	if (!res || !res.ubus_rpc_session) {
+		rl[peer_ip] = { cnt: int(cur_rl.cnt || 0, 10) + 1, ts: (int(cur_rl.cnt || 0, 10) == 0) ? now_s : int(cur_rl.ts || now_s, 10) };
+		fs.writefile(rl_tmp, sprintf('%J', rl));
+		fs.rename(rl_tmp, rl_path);
+		respond(401, { ok: false, error: '用户名或密码错误' });
+	}
+	if (rl[peer_ip]) {
+		delete rl[peer_ip];
+		fs.writefile(rl_tmp, sprintf('%J', rl));
+		fs.rename(rl_tmp, rl_path);
+	}
+
+	let sid = res.ubus_rpc_session;
+	let csrf_tok = '';
+	let ur = fs.open('/dev/urandom', 'r');
+	if (ur) {
+		let rb = ur.read(16);
+		ur.close();
+		for (let i = 0; i < length(rb); i++) csrf_tok += sprintf('%02x', ord(rb, i));
+	} else {
+		csrf_tok = sprintf('%08x%08x%08x%08x', now_s, +MY_PID || 1, 0x9e3779b9, 0x7f4a7c15);
+	}
+	conn.call('session', 'set', { ubus_rpc_session: sid, values: { username: actual_user, token: csrf_tok } });
+	let cookie_age = '';
+	if (remember) {
+		remember_register(actual_user, sid, csrf_tok);
+		cookie_age = ` Max-Age=${REMEMBER_MAX_AGE};`;
+	}
+	let cookie = `Set-Cookie: sysauth_u60=${sid}; Path=/;${cookie_age} HttpOnly; SameSite=Strict\r\n`;
+	respond(200, { ok: true, token: sid, username: actual_user, remember }, cookie);
+}
+
+// Verify session via Authorization: Bearer, X-U60-Token header, sysauth_u60 cookie, OR active LuCI sysauth_http / sysauth_https cookie!
+let cookies = parse_cookies(getenv('HTTP_COOKIE') || '');
+let auth_hdr = replace(trim(getenv('HTTP_AUTHORIZATION') || ''), /^Bearer\s+/i, '');
+
+function enforce_csrf_post() {
+	if (method != 'POST') {
+		respond(405, { ok: false, error: 'Mutating action requires POST' });
+	}
+	let origin = getenv('HTTP_ORIGIN') || '';
+	let host = getenv('HTTP_HOST') || '';
+	if (length(origin) > 0 && length(host) > 0) {
+		let om = match(origin, /^https?:\/\/([^\/]+)/i);
+		if (!om || lc(om[1]) != lc(host)) {
+			respond(403, { ok: false, error: 'Cross-origin request rejected' });
+		}
+	}
+	let ctype = lc(getenv('CONTENT_TYPE') || '');
+	if (getenv('HTTP_X_U60_API') != '1' && length(auth_hdr) != 32 && index(ctype, 'application/json') != 0) {
+		respond(403, { ok: false, error: 'CSRF check failed' });
+	}
+}
+
+if (action == 'logout') {
+	enforce_csrf_post();
+	remember_revoke(conn, [
+		auth_hdr,
+		getenv('HTTP_X_U60_TOKEN'),
+		body.token,
+		q.token,
+		cookies.sysauth_u60
+	]);
+	let cookie = `Set-Cookie: sysauth_u60=; Path=/; Max-Age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict\r\n`;
+	respond(200, { ok: true }, cookie);
+}
+
+let candidates = [
+	auth_hdr,
+	getenv('HTTP_X_U60_TOKEN'),
+	q.token,
+	body.token,
+	cookies.sysauth_u60,
+	cookies.sysauth_http,
+	cookies.sysauth_https
+];
+
+let authed = false;
+let authed_sid = '';
+for (let sid in candidates) {
+	if (!sid || !match(sid, /^[0-9a-f]{32}$/)) continue;
+	let sinfo = conn.call('session', 'get', { ubus_rpc_session: sid });
+	if (sinfo && sinfo.values && (sinfo.values.username || sinfo.values.token)) {
+		authed = true;
+		authed_sid = sid;
+		break;
+	}
+}
+if (!authed) {
+	for (let sid in candidates) {
+		if (!sid || !match(sid, /^[0-9a-f]{32}$/)) continue;
+		let restored = remember_restore(conn, sid);
+		if (restored?.sid) {
+			authed = true;
+			authed_sid = restored.sid;
+			extra_auth_hdr = `Set-Cookie: sysauth_u60=${restored.sid}; Path=/; Max-Age=${REMEMBER_MAX_AGE}; HttpOnly; SameSite=Strict\r\n` +
+			                 `X-U60-Refresh-Token: ${restored.sid}\r\n`;
+			break;
+		}
+	}
+}
+if (!authed) {
+	respond(401, { ok: false, auth_required: true, error: '请先登录管理后台' });
+}
+fs.writefile('/tmp/u60-web.active', '' + time());
+
+const READ_ONLY_ACTIONS = {
+	status: 1, neighbors: 1, sms_list: 1, bark_status: 1,
+	wifi_status: 1, wifi_qr: 1, wifi_scan: 1, oc_proxies: 1,
+	theme_list: 1, traffic_get: 1, speedtest_get: 1, ip_check: 1,
+	voice_status: 1, voicemail_wav: 1, plmn_scan_status: 1, apn_get: 1,
+	sig_status: 1, sig_list: 1, sig_detail: 1, sig_export: 1, ipa_accel_status: 1
+};
+
+if (!READ_ONLY_ACTIONS[action] || (action == 'neighbors' && body.stop)) {
+	enforce_csrf_post();
+}
+
+if (action == 'status') {
+	let raw = fs.readfile('/tmp/u60-state.json');
+	if (raw && length(raw) > 20) {
+		print("Status: 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n");
+		if (extra_auth_hdr) print(extra_auth_hdr);
+		print("\r\n");
+		print(raw);
+		exit(0);
+	}
+	respond(200, sh_json('/usr/bin/u60-ctl status'));
+} else if (action == 'neighbors') {
+	if (body.stop) respond(200, sh_json('/usr/bin/u60-ctl neighbors stop'));
+	respond(200, sh_json('/usr/bin/u60-ctl neighbors'));
+} else if (action == 'neighbors_sweep') {
+	respond(200, sh_json('/usr/bin/u60-ctl neighbors-sweep'));
+} else if (action == 'sig_status') {
+	respond(200, sh_json('/usr/bin/u60-ctl signaling status'));
+} else if (action == 'sig_warm') {
+	respond(200, sh_json('/usr/bin/u60-ctl signaling warm'));
+} else if (action == 'sig_start') {
+	let mode = lc(trim('' + (body.mode ?? q.mode ?? 'all')));
+	if (!(mode in ['all', 'nas', 'rrc', 'nr', 'nr_nas', 'nr_rrc', 'lte']))
+		respond(400, { ok: false, error: 'invalid_capture_mode' });
+	let profile = lc(trim('' + (body.profile ?? q.profile ?? 'eco')));
+	let idle = '' + (body.idle_us ?? q.idle_us ?? '');
+	if (!(profile in ['eco', 'balanced', 'performance']) ||
+	    (idle != '' && (!match(idle, /^[0-9]{1,4}$/) || int(idle, 10) > 5000)))
+		respond(400, { ok: false, error: 'invalid_poll_parameters' });
+	respond(200, sh_json(`/usr/bin/u60-ctl signaling start ${int(body.duration ?? q.duration ?? 60, 10)} ${int(body.limit ?? q.limit ?? 2000, 10)} ${mode} ${sq(profile)} ${sq(idle)}`));
+} else if (action == 'sig_stop') {
+	respond(200, sh_json('/usr/bin/u60-ctl signaling stop'));
+} else if (action == 'sig_list') {
+	let lim = int(q.limit || body.limit || 300, 10);
+	if (lim < 1) lim = 1;
+	if (lim > 2000) lim = 2000;
+	respond(200, sh_json(`/usr/bin/u60-ctl signaling list ${lim}`));
+} else if (action == 'sig_detail') {
+	let seq = int(q.seq || body.seq || 0, 10);
+	respond(200, sh_json(`/usr/bin/u60-ctl signaling detail ${seq}`));
+} else if (action == 'sig_clear') {
+	respond(200, sh_json('/usr/bin/u60-ctl signaling clear'));
+} else if (action == 'sig_export') {
+	let fmt = lc(trim('' + (q.format || body.format || 'jsonl')));
+	if (!(fmt in ['jsonl', 'pcap', 'pcapng', 'raw'])) fmt = 'jsonl';
+	let spath = '/tmp/u60-signaling.jsonl';
+	let cleanup_tmp = false;
+	if (fmt != 'raw') {
+		let tmp_exp = `/tmp/.u60-sig-exp-${MY_PID}.${fmt}`;
+		system(`/usr/bin/u60-ctl signaling export ${fmt} > ${sq(tmp_exp)} 2>/dev/null`);
+		spath = tmp_exp;
+		cleanup_tmp = true;
+	}
+	let st = fs.stat(spath);
+	let f = (st && st.type == 'file') ? fs.open(spath, 'r') : null;
+	let total = (f && st) ? st.size : 0;
+	let ctype = (fmt == 'pcap') ? 'application/vnd.tcpdump.pcap' : ((fmt == 'pcapng') ? 'application/x-pcapng' : 'application/x-ndjson; charset=utf-8');
+	let fname = (fmt == 'pcap') ? 'u60-signaling.pcap' : ((fmt == 'pcapng') ? 'u60-signaling.pcapng' : ((fmt == 'raw') ? 'u60-signaling.jsonl' : 'u60-signaling-decoded.jsonl'));
+	print("Status: 200 OK\r\n");
+	print(`Content-Type: ${ctype}\r\n`);
+	print(`Content-Disposition: attachment; filename="${fname}"\r\n`);
+	print(`Content-Length: ${total}\r\n`);
+	print("Cache-Control: no-store\r\n");
+	if (extra_auth_hdr) print(extra_auth_hdr);
+	print("\r\n");
+	if (f) {
+		let rem = total;
+		while (rem > 0) {
+			let chunk = (rem > 16384) ? 16384 : rem;
+			let data = f.read(chunk);
+			if (!data || length(data) == 0) break;
+			fs.stdout.write(data);
+			rem -= length(data);
+		}
+		f.close();
+	}
+	if (cleanup_tmp) fs.unlink(spath);
+	exit(0);
+} else if (action == 'set_sim') {
+	respond(200, sh_json(`/usr/bin/u60-ctl set-sim ${sq(body.slot || '')}`));
+} else if (action == 'set_mode') {
+	respond(200, sh_json(`/usr/bin/u60-ctl set-mode ${sq(body.mode || 'auto')}`));
+} else if (action == 'plmn_scan') {
+	respond(200, sh_json('/usr/bin/u60-ctl plmn-scan'));
+} else if (action == 'plmn_scan_status') {
+	respond(200, sh_json('/usr/bin/u60-ctl plmn-scan status'));
+} else if (action == 'plmn_select') {
+	if (!body.mode || body.mode == 'auto')
+		respond(200, sh_json('/usr/bin/u60-ctl plmn-select auto'));
+	respond(200, sh_json(`/usr/bin/u60-ctl plmn-select manual ${sq(body.mcc || '')} ${sq(body.mnc || '')}`));
+} else if (action == 'apn_get') {
+	respond(200, sh_json('/usr/bin/u60-ctl apn-get'));
+} else if (action == 'apn_set') {
+	respond(200, sh_json(`/usr/bin/u60-ctl apn-set ${sq(sprintf('%J', body))}`));
+} else if (action == 'set_bands') {
+	respond(200, sh_json(`/usr/bin/u60-ctl set-bands ${sq(body.lte || 'keep')} ${sq(body.nr_sa || 'keep')} ${sq(body.nr_nsa || 'keep')}`));
+} else if (action == 'lock_cell') {
+	respond(200, sh_json(`/usr/bin/u60-ctl lock-cell ${sq(body.rat || 'NR5G')} ${int(body.pci ?? 0, 10)} ${int(body.arfcn || 0, 10)} ${int(body.scs || 0, 10)} ${int(body.band || 0, 10)}`));
+} else if (action == 'unlock_cell') {
+	respond(200, sh_json('/usr/bin/u60-ctl unlock-cell'));
+} else if (action == 'reset_locks') {
+	respond(200, sh_json('/usr/bin/u60-ctl reset-locks'));
+} else if (action == 'set_imei') {
+	respond(200, sh_json(`/usr/bin/u60-ctl set-imei ${sq(body.imei || '')}`));
+} else if (action == 'restore_imei') {
+	respond(200, sh_json('/usr/bin/u60-ctl restore-imei'));
+} else if (action == 'set_imei2') {
+	respond(200, sh_json(`/usr/bin/u60-ctl set-imei2 ${sq(body.imei || '')}`));
+} else if (action == 'get_imei2') {
+	respond(200, sh_json('/usr/bin/u60-ctl get-imei2'));
+} else if (action == 'restore_imei2') {
+	respond(200, sh_json('/usr/bin/u60-ctl restore-imei2'));
+} else if (action == 'at') {
+	respond(200, sh_json(`/usr/bin/u60-ctl at ${sq(body.cmd || '')}`));
+} else if (action == 'sms_list') {
+	respond(200, sh_json('/usr/bin/u60-ctl sms-list'));
+} else if (action == 'sms_read') {
+	let tgt = body.target || body.key || body.id || q.target || 'all';
+	let tm  = body.time || q.time || '';
+	respond(200, sh_json(`/usr/bin/u60-ctl sms-read ${sq(tgt)} ${sq(tm)}`));
+} else if (action == 'sms_unread') {
+	let tgt = body.target || body.key || body.id || q.target || '';
+	let tm  = body.time || q.time || '';
+	respond(200, sh_json(`/usr/bin/u60-ctl sms-unread ${sq(tgt)} ${sq(tm)}`));
+} else if (action == 'sms_send') {
+	respond(200, sh_json(`/usr/bin/u60-ctl sms-send ${sq(body.number || '')} ${sq(body.text || '')}`));
+} else if (action == 'sms_delete') {
+	respond(200, sh_json(`/usr/bin/u60-ctl sms-delete ${sq(body.ids || '')}`));
+} else if (action == 'bark_status') {
+	respond(200, sh_json('/usr/sbin/u60-bark status'));
+} else if (action == 'bark_set') {
+	respond(200, sh_json(`/usr/sbin/u60-bark set ${sq(sprintf('%J', body))}`));
+} else if (action == 'bark_test') {
+	respond(200, sh_json(`/usr/sbin/u60-bark test ${sq(sprintf('%J', body))}`));
+} else if (action == 'bark_push_msg') {
+	respond(200, sh_json(`/usr/sbin/u60-bark push-msg ${sq(sprintf('%J', body))}`));
+} else if (action == 'wifi_status') {
+	respond(200, sh_json('/usr/sbin/u60-wifi-mgr status'));
+} else if (action == 'wifi_set_idle') {
+	respond(200, sh_json(`/usr/sbin/u60-wifi-mgr set-idle ${int(body.idle_off_min ?? 10, 10)} --bg`));
+} else if (action == 'wifi_idle_wake') {
+	respond(200, sh_json('/usr/sbin/u60-wifi-mgr idle-wake --bg'));
+} else if (action == 'wifi_toggle') {
+	respond(200, sh_json(`/usr/sbin/u60-wifi-mgr toggle ${sq(body.band || '5g')} ${body.enabled ? 1 : 0} --bg`));
+} else if (action == 'wifi_mlo_toggle') {
+	respond(200, sh_json(`/usr/sbin/u60-wifi-mgr mlo-toggle ${body.enabled ? 1 : 0} --bg`));
+} else if (action == 'wifi_set') {
+	respond(200, sh_json(`/usr/sbin/u60-wifi-mgr set ${sq(sprintf('%J', body))} --bg`));
+} else if (action == 'wifi_qr') {
+	respond(200, sh_json('/usr/sbin/u60-wifi-mgr gen-qr'));
+} else if (action == 'wifi_scan') {
+	respond(200, sh_json('/usr/sbin/u60-wifi-mgr scan'));
+} else if (action == 'repeater_toggle') {
+	respond(200, sh_json(`/usr/sbin/u60-wifi-mgr repeater-toggle ${body.enabled ? 1 : 0} --bg`));
+} else if (action == 'repeater_forget') {
+	respond(200, sh_json(`/usr/sbin/u60-wifi-mgr repeater-forget ${sq(body.ssid || '')}`));
+} else if (action == 'repeater_set') {
+	respond(200, sh_json(`/usr/sbin/u60-wifi-mgr repeater-set ${sq(sprintf('%J', body))} --bg`));
+} else if (action == 'screen_set') {
+	respond(200, sh_json(`/usr/bin/u60-ctl screen-set ${sq(sprintf('%J', body))}`));
+} else if (action == 'theme_list') {
+	respond(200, sh_json('/usr/bin/u60-ctl theme-list'));
+} else if (action == 'theme_delete') {
+	respond(200, sh_json(`/usr/bin/u60-ctl theme-delete ${sq(body.id || '')}`));
+} else if (action == 'refresh_ambr') {
+	respond(200, sh_json('/usr/bin/u60-ctl refresh-ambr'));
+} else if (action == 'nfc_toggle') {
+	respond(200, sh_json(`/usr/bin/u60-ctl nfc-toggle ${body.enabled ? 1 : 0}`));
+} else if (action == 'traffic_get') {
+	respond(200, sh_json('/usr/bin/u60-ctl traffic-get'));
+} else if (action == 'traffic_set') {
+	respond(200, sh_json(`/usr/bin/u60-ctl traffic-set ${sq(sprintf('%J', body))}`));
+} else if (action == 'speedtest_get') {
+	respond(200, sh_json('/usr/bin/u60-ctl speedtest-get'));
+} else if (action == 'speedtest_set') {
+	respond(200, sh_json(`/usr/bin/u60-ctl speedtest-set ${sq(sprintf('%J', body))}`));
+} else if (action == 'ip_check') {
+	respond(200, sh_json('/usr/bin/u60-ctl ip-check'));
+} else if (action == 'reverse_charge') {
+	respond(200, sh_json(`/usr/bin/u60-ctl reverse-charge ${int(body.mode ?? 0, 10)}`));
+} else if (action == 'charge_policy') {
+	respond(200, sh_json(`/usr/bin/u60-ctl charge-policy ${int(body.policy ?? body.mode ?? 0, 10)}`));
+} else if (action == 'charge_suspend') {
+	respond(200, sh_json(`/usr/bin/u60-ctl charge-suspend ${body.enabled ? 1 : 0}`));
+} else if (action == 'voice_status') {
+	let res = sh_json('/usr/bin/u60-ctl voice-status');
+	res.ws_token = authed_sid;
+	respond(200, res);
+} else if (action == 'voice_dial') {
+	respond(200, sh_json(`/usr/bin/u60-ctl voice-dial ${sq(body.number || '')}`));
+} else if (action == 'voice_answer') {
+	respond(200, sh_json('/usr/bin/u60-ctl voice-answer'));
+} else if (action == 'voice_hangup') {
+	respond(200, sh_json('/usr/bin/u60-ctl voice-hangup'));
+} else if (action == 'voice_mute') {
+	let arg = (body.muted != null) ? (body.muted ? ' 1' : ' 0') : '';
+	respond(200, sh_json(`/usr/bin/u60-ctl voice-mute${arg}`));
+} else if (action == 'voice_dtmf') {
+	respond(200, sh_json(`/usr/bin/u60-ctl voice-dtmf ${sq(body.digit || '')}`));
+} else if (action == 'voice_volume') {
+	respond(200, sh_json(`/usr/bin/u60-ctl voice-volume ${int(body.volume ?? 85, 10)}`));
+} else if (action == 'voice_set') {
+	let res = sh_json(`/usr/bin/u60-ctl voice-set ${sq(sprintf('%J', body))}`);
+	res.ws_token = authed_sid;
+	respond(200, res);
+} else if (action == 'voice_clear_history') {
+	let res = sh_json('/usr/bin/u60-ctl voice-clear-history');
+	res.ws_token = authed_sid;
+	respond(200, res);
+} else if (action == 'voice_divert_vm') {
+	respond(200, sh_json('/usr/bin/u60-ctl voice-divert-vm'));
+} else if (action == 'voice_vm_read') {
+	let id = replace('' + (body.id || q.id || 'all'), /[^A-Za-z0-9_]/g, '');
+	let res = sh_json(`/usr/bin/u60-ctl voice-vm-read ${sq(id || 'all')}`);
+	res.ws_token = authed_sid;
+	respond(200, res);
+} else if (action == 'voice_vm_delete') {
+	let id = replace('' + (body.id || q.id || ''), /[^A-Za-z0-9_]/g, '');
+	let res = sh_json(`/usr/bin/u60-ctl voice-vm-delete ${sq(id)}`);
+	res.ws_token = authed_sid;
+	respond(200, res);
+} else if (action == 'voicemail_wav') {
+	let id = replace('' + (q.id || body.id || ''), /[^A-Za-z0-9_]/g, '');
+	if (!match(id, /^vm_[0-9]+_[A-Za-z0-9]+$/))
+		respond(400, { ok: false, error: 'invalid voicemail id' });
+	let wpath = `/data/openwrt-custom/state/voicemail/${id}.wav`;
+	let st = fs.stat(wpath);
+	if (!st || st.type != 'file' || st.size <= 44)
+		respond(404, { ok: false, error: 'voicemail file not found' });
+	let f = fs.open(wpath, 'r');
+	if (!f)
+		respond(500, { ok: false, error: 'cannot open voicemail file' });
+
+	let total = st.size;
+	let start = 0;
+	let end = total - 1;
+	let is_partial = false;
+	let rng = getenv('HTTP_RANGE') || '';
+	let m = match(rng, /^bytes=([0-9]+)-([0-9]*)$/);
+	if (m) {
+		start = int(m[1], 10);
+		if (m[2] != '') end = int(m[2], 10);
+		if (start < 0) start = 0;
+		if (start >= total) {
+			f.close();
+			respond(416, { ok: false, error: 'Range Not Satisfiable' }, `Content-Range: bytes */${total}\r\n`);
+		}
+		if (end >= total || end < start) end = total - 1;
+		is_partial = true;
+	}
+	let send_len = (end - start) + 1;
+	if (is_partial) {
+		print(`Status: 206 Partial Content\r\n`);
+		print(`Content-Range: bytes ${start}-${end}/${total}\r\n`);
+	} else {
+		print(`Status: 200 OK\r\n`);
+	}
+	print(`Content-Type: audio/wav\r\n`);
+	print(`Accept-Ranges: bytes\r\n`);
+	print(`Content-Length: ${send_len}\r\n`);
+	print(`Cache-Control: private, max-age=3600\r\n`);
+	if (q.dl == '1')
+		print(`Content-Disposition: attachment; filename="${id}.wav"\r\n`);
+	if (extra_auth_hdr) print(extra_auth_hdr);
+	print(`\r\n`);
+	if (start > 0) f.seek(start);
+	let rem = send_len;
+	while (rem > 0) {
+		let chunk = (rem > 16384) ? 16384 : rem;
+		let data = f.read(chunk);
+		if (!data || length(data) == 0) break;
+		fs.stdout.write(data);
+		rem -= length(data);
+	}
+	f.close();
+	exit(0);
+} else if (action == 'ipa_accel_status') {
+	respond(200, sh_json('/usr/bin/u60-ctl ipa-accel status'));
+} else if (action == 'ipa_accel_set') {
+	let en = (body.enabled == true || body.enabled == 1 || body.enabled == '1' || body.enabled == 'true');
+	respond(200, sh_json(`/usr/bin/u60-ctl ipa-accel ${en ? 'enable' : 'disable'}`));
+} else if (action == 'reboot') {
+	system('(/sbin/reboot -d 2) >/dev/null 2>&1 &');
+	respond(200, { ok: true, rebooting: true });
+} else {
+	respond(400, { ok: false, error: `unknown action: ${action}` });
+}

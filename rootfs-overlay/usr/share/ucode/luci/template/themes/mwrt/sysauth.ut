@@ -1,0 +1,251 @@
+{#
+  mwrt — Apple Light-Skeuomorphic Frosted Glass Login Screen (sysauth)
+  Preserves full LuCI auth_plugin / auth_fields + U60 luci_remember support.
+-#}
+{%
+	import { stat } from 'fs';
+
+	http.prepare_content('text/html; charset=UTF-8');
+
+	const board = ubus.call('system', 'board') ?? {};
+	const raw_ver = striptags(board?.release?.version ?? '25.12.6');
+	const raw_kernel = striptags(board?.kernel ?? '');
+	const short_kernel = match(raw_kernel, /^[0-9]+\.[0-9]+(\.[0-9]+)?/)?.[0] ?? 'MU5250';
+
+	const css_stat = stat('/www/luci-static/mwrt/css/cascade.css');
+	const css_ver = css_stat
+		? sprintf('%d-%d-%d', css_stat.mtime, css_stat.ctime, css_stat.size)
+		: '20261219';
+
+	let https_ports = uci.get('uhttpd', 'main', 'listen_https') ?? [];
+	https_ports = uniq(filter(
+		map(
+			(type(https_ports) == 'string') ? split(https_ports, /\s+/) : https_ports,
+			e => +match(e, /\d+$/)?.[0]
+		),
+		p => (p >= 0 && p <= 65535)
+	));
+-%}
+<!DOCTYPE html>
+<html lang="{{ dispatcher.lang }}" data-mwrt-theme="dawn" data-darkmode="false" data-argon-mode="light">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="theme-color" content="#f4ece8" id="mwrt-meta-theme">
+	<title>登录 · mwrt (ZTE U60 Pro)</title>
+	<script>
+		(function() {
+			var root = document.documentElement;
+			var pref = 'dawn';
+			try {
+				var saved = localStorage.getItem('mwrt.appearance');
+				if (saved === 'dawn' || saved === 'silver' || saved === 'night' || saved === 'auto')
+					pref = saved;
+			} catch (e) {}
+			var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+			var eff = pref === 'auto' ? (sysDark ? 'night' : 'dawn') : pref;
+			var isDark = eff === 'night';
+			root.setAttribute('data-mwrt-pref', pref);
+			root.setAttribute('data-mwrt-theme', eff);
+			root.setAttribute('data-darkmode', isDark ? 'true' : 'false');
+			root.setAttribute('data-argon-mode', isDark ? 'dark' : 'light');
+		})();
+	</script>
+	<link rel="icon" type="image/svg+xml" href="/luci-static/mwrt/icon/mwrt-logo.svg">
+	<link rel="apple-touch-icon" href="/luci-static/mwrt/icon/mwrt-logo.svg">
+	<link rel="stylesheet" href="/luci-static/mwrt/css/cascade.css?v={{ css_ver }}">
+</head>
+<body class="mwrt-body mwrt-login-body lang_{{ dispatcher.lang }}">
+	<div class="mwrt-ambient" aria-hidden="true"></div>
+
+	<div class="mwrt-login-topbar">
+		<div class="mwrt-seg mwrt-theme-seg" id="mwrt-login-theme-seg" role="radiogroup" aria-label="外观风格" style="--n:4;--i:0">
+			<button type="button" class="mwrt-seg-btn" data-theme="dawn" role="radio" aria-checked="true">晨曦</button>
+			<button type="button" class="mwrt-seg-btn" data-theme="silver" role="radio" aria-checked="false">银雾</button>
+			<button type="button" class="mwrt-seg-btn" data-theme="night" role="radio" aria-checked="false">夜幕</button>
+			<button type="button" class="mwrt-seg-btn" data-theme="auto" role="radio" aria-checked="false">自动</button>
+		</div>
+	</div>
+
+	<main class="mwrt-login-stage">
+		<section class="mwrt-login-card" aria-labelledby="mwrt-login-heading">
+			<div class="mwrt-login-brand">
+				<span class="mwrt-squircle-logo mwrt-squircle-lg" aria-hidden="true">
+					<svg viewBox="0 0 64 64" fill="none">
+						<defs>
+							<linearGradient id="mwl-bg" x1="12" y1="2" x2="52" y2="62" gradientUnits="userSpaceOnUse">
+								<stop offset="0%" stop-color="#FF975C"/>
+								<stop offset="48%" stop-color="#FA6735"/>
+								<stop offset="100%" stop-color="#EA471B"/>
+							</linearGradient>
+							<radialGradient id="mwl-shine" cx="28" cy="10" r="34" gradientUnits="userSpaceOnUse">
+								<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+								<stop offset="55%" stop-color="#FFD3B8" stop-opacity="0.12"/>
+								<stop offset="100%" stop-color="#FA6735" stop-opacity="0"/>
+							</radialGradient>
+							<linearGradient id="mwl-rim" x1="16" y1="1" x2="48" y2="63" gradientUnits="userSpaceOnUse">
+								<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+								<stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+								<stop offset="100%" stop-color="#FFD2BA" stop-opacity="0.34"/>
+							</linearGradient>
+						</defs>
+						<rect width="64" height="64" rx="16" fill="url(#mwl-bg)"/>
+						<rect width="64" height="64" rx="16" fill="url(#mwl-shine)"/>
+						<rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="url(#mwl-rim)" stroke-width="1.5"/>
+						<path d="M21.2 19.2a15.5 15.5 0 0 0 0 21.6M42.8 19.2a15.5 15.5 0 0 1 0 21.6" stroke="#FFF" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.92"/>
+						<path d="M25.6 23.6a9.3 9.3 0 0 0 0 12.8M38.4 23.6a9.3 9.3 0 0 1 0 12.8" stroke="#FFF" stroke-width="3.2" stroke-linecap="round"/>
+						<circle cx="32" cy="30" r="3.1" fill="#FFF"/>
+						<path d="M32 33.2L26.2 48.5M32 33.2L37.8 48.5M28.1 43.2h7.8" stroke="#FFF" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>
+					</svg>
+				</span>
+				<h1 id="mwrt-login-heading" class="mwrt-login-title">mwrt</h1>
+				<p class="mwrt-login-sub">ZTE U60 Pro (MU5250) · {{ raw_ver }} · {{ short_kernel }}</p>
+			</div>
+
+			<form class="mwrt-login-form" method="post" action="{{ entityencode(http.getenv('REQUEST_URI') ?? '', true) }}">
+				{%- if (fuser && !auth_plugin): %}
+				<div class="mwrt-login-alert">{{ _('Invalid username and/or password! Please try again.') }}</div>
+				{% endif -%}
+
+				{%- if (auth_message): %}
+				<div class="mwrt-login-alert">{{ auth_message }}</div>
+				{% endif -%}
+
+				<div class="mwrt-login-fields">
+					<div class="mwrt-field-row">
+						<label class="mwrt-field-label" for="cbi-input-user">{{ _('Username') }}</label>
+						<div class="mwrt-input-wrap">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<circle cx="12" cy="8.2" r="3.8"/>
+								<path d="M4.8 19.8a7.2 7.2 0 0 1 14.4 0"/>
+							</svg>
+							<input class="mwrt-input" id="cbi-input-user" type="text" name="luci_username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="{{ entityencode(_('Username'), true) }}" value="{{ entityencode(duser ?? 'root', true) }}" />
+						</div>
+					</div>
+
+					<div class="mwrt-field-row">
+						<label class="mwrt-field-label" for="cbi-input-password">{{ _('Password') }}</label>
+						<div class="mwrt-input-wrap">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+								<rect x="5" y="10.5" width="14" height="9.5" rx="2.4"/>
+								<path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7"/>
+							</svg>
+							<input class="mwrt-input" id="cbi-input-password" type="password" name="luci_password" autocomplete="current-password" placeholder="请输入管理密码" />
+						</div>
+					</div>
+
+					{%- if (auth_fields): %}
+					{%- for (let field in auth_fields): %}
+					<div class="mwrt-field-row">
+						<label class="mwrt-field-label" for="{{ entityencode(field.name, true) }}">{{ entityencode(_(field.label || field.name)) }}</label>
+						<div class="mwrt-input-wrap">
+							<input class="mwrt-input" id="{{ entityencode(field.name, true) }}" type="{{ entityencode(field.type ?? 'text', true) }}" name="{{ entityencode(field.name, true) }}"
+								placeholder="{{ entityencode(_(field.label ?? field.placeholder ?? field.name), true) }}"
+								{% if (field.placeholder): %}title="{{ entityencode(field.placeholder, true) }}"{% endif %}
+								{% if (field.inputmode): %}inputmode="{{ entityencode(field.inputmode, true) }}"{% endif %}
+								{% if (field.pattern): %}pattern="{{ entityencode(field.pattern, true) }}"{% endif %}
+								{% if (field.maxlength): %}maxlength="{{ entityencode('' + field.maxlength, true) }}"{% endif %}
+								{% if (field.autocomplete): %}autocomplete="{{ entityencode(field.autocomplete, true) }}"{% endif %}
+								{% if (field.required): %}required{% endif %} />
+						</div>
+					</div>
+					{%- endfor %}
+					{%- endif %}
+				</div>
+
+				{%- if (auth_html): %}
+				<div class="auth-plugin">{{ auth_html }}</div>
+				{% endif -%}
+
+				<div class="mwrt-login-opts">
+					<label class="mwrt-remember" for="cbi-input-remember">
+						<input type="checkbox" id="cbi-input-remember" name="luci_remember" value="1" />
+						<span>记住登录状态</span>
+					</label>
+					<a class="mwrt-mobile-link" href="/u60/">移动端面板 ›</a>
+				</div>
+
+				<button type="submit" class="mwrt-login-submit">
+					<span>{{ _('Log in') }}</span>
+				</button>
+
+				{%- if (auth_assets): %}
+				{%- for (let asset in auth_assets): %}
+				{%- if (asset.type == 'script'): %}
+				<script src="{{ asset.src }}"></script>
+				{%- endif %}
+				{%- endfor %}
+				{%- endif %}
+			</form>
+
+			<footer class="mwrt-login-foot">
+				<a href="https://github.com/Jack-bin183/Mwrt-Mu5250" target="_blank" rel="noopener noreferrer">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 19 4.77 5.07 5.07 0 0 0 18.91 1S17.73.65 15 2.48a13.38 13.38 0 0 0-7 0C5.27.65 4.09 1 4.09 1A5.07 5.07 0 0 0 4 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 8 18.13V22"/>
+					</svg>
+					<span>GitHub</span>
+				</a>
+				<span class="mwrt-dot">·</span>
+				<a href="https://mwrt.me" target="_blank" rel="noopener noreferrer">mwrt.me</a>
+			</footer>
+		</section>
+	</main>
+
+	<script>
+		(function() {
+			var input = document.getElementById('cbi-input-password');
+			if (input) input.focus();
+
+			var cb = document.getElementById('cbi-input-remember');
+			if (cb) {
+				try {
+					if (localStorage.getItem('u60_luci_remember_pref') === '1')
+						cb.checked = true;
+					cb.addEventListener('change', function() {
+						try { localStorage.setItem('u60_luci_remember_pref', cb.checked ? '1' : '0'); } catch (e) {}
+					});
+				} catch (e) {}
+			}
+
+			var themes = ['dawn', 'silver', 'night', 'auto'];
+			var seg = document.getElementById('mwrt-login-theme-seg');
+			var mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+			function applyTheme(pref, save) {
+				if (themes.indexOf(pref) < 0) pref = 'dawn';
+				if (save) {
+					try { localStorage.setItem('mwrt.appearance', pref); } catch (e) {}
+				}
+				var eff = pref === 'auto' ? ((mq && mq.matches) ? 'night' : 'dawn') : pref;
+				var isDark = eff === 'night';
+				var root = document.documentElement;
+				root.setAttribute('data-mwrt-pref', pref);
+				root.setAttribute('data-mwrt-theme', eff);
+				root.setAttribute('data-darkmode', isDark ? 'true' : 'false');
+				root.setAttribute('data-argon-mode', isDark ? 'dark' : 'light');
+				if (seg) {
+					var idx = themes.indexOf(pref);
+					seg.style.setProperty('--i', idx >= 0 ? idx : 0);
+					Array.prototype.forEach.call(seg.querySelectorAll('.mwrt-seg-btn'), function(btn, i) {
+						btn.setAttribute('aria-checked', i === idx ? 'true' : 'false');
+					});
+				}
+			}
+			applyTheme(document.documentElement.getAttribute('data-mwrt-pref') || 'dawn', false);
+			if (seg) {
+				Array.prototype.forEach.call(seg.querySelectorAll('.mwrt-seg-btn'), function(btn) {
+					btn.addEventListener('click', function() {
+						applyTheme(btn.getAttribute('data-theme'), true);
+					});
+				});
+			}
+			if (mq && mq.addEventListener) {
+				mq.addEventListener('change', function() {
+					if ((document.documentElement.getAttribute('data-mwrt-pref') || 'dawn') === 'auto')
+						applyTheme('auto', false);
+				});
+			}
+		})();
+	</script>
+</body>
+</html>

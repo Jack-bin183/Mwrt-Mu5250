@@ -1,0 +1,232 @@
+{#
+  mwrt — Apple Light-Skeuomorphic Frosted Glass Theme for OpenWrt LuCI
+  Designed for ZTE U60 Pro (MU5250 · SDX75 · Wi-Fi 7)
+  https://mwrt.me · https://github.com/Jack-bin183/Mwrt-Mu5250
+-#}
+{%
+	import { getuid, getspnam } from 'luci.core';
+	import { stat } from 'fs';
+
+	http.prepare_content('text/html; charset=UTF-8');
+
+	const board = ubus.call('system', 'board') ?? {};
+	const hostname = striptags(board?.hostname ?? 'mwrt');
+	const raw_ver = striptags(board?.release?.version ?? '25.12.6');
+	const raw_kernel = striptags(board?.kernel ?? '');
+	const short_kernel = match(raw_kernel, /^[0-9]+\.[0-9]+(\.[0-9]+)?/)?.[0] ?? 'MU5250';
+
+	const page_path = length(ctx.path) > length(ctx.request_path) ? ctx.path : ctx.request_path;
+	const page_id = join('-', page_path);
+	const is_overview = (page_id == 'admin-status' || page_id == 'admin-status-overview' || page_id == '');
+	const raw_title = node?.title ? _(node.title) : _('Overview');
+	const init_title = is_overview ? '概览' : striptags(raw_title);
+	const init_sub = is_overview
+		? '设备状态、资源使用与网络连接'
+		: ('ZTE U60 Pro · ' + join(' / ', page_path));
+
+	const css_stat = stat('/www/luci-static/mwrt/css/cascade.css');
+	const css_ver = css_stat
+		? sprintf('%d-%d-%d', css_stat.mtime, css_stat.ctime, css_stat.size)
+		: '20261219';
+	const dash_stat = stat('/www/luci-static/carbon/dashboard.css');
+	const dash_ver = dash_stat
+		? sprintf('%d-%d-%d', dash_stat.mtime, dash_stat.ctime, dash_stat.size)
+		: css_ver;
+	const menu_stat = stat('/www/luci-static/resources/menu-mwrt.js');
+	const kmod_stat = stat('/www/luci-static/resources/view/u60/kmods.js');
+	const js_ver = sprintf('%d-%d-%s', menu_stat?.mtime ?? 0, kmod_stat?.mtime ?? 0, dash_ver);
+-%}
+<!DOCTYPE html>
+<html lang="{{ dispatcher.lang }}" data-mwrt-theme="dawn" data-darkmode="false" data-argon-mode="light">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="mobile-web-app-capable" content="yes">
+	<meta name="theme-color" content="#f4ece8" id="mwrt-meta-theme">
+	<title>{{ init_title }} · mwrt (U60 Pro)</title>
+	<script>
+		(function() {
+			var root = document.documentElement;
+			var pref = 'dawn';
+			try {
+				var saved = localStorage.getItem('mwrt.appearance');
+				if (saved === 'dawn' || saved === 'silver' || saved === 'night' || saved === 'auto')
+					pref = saved;
+			} catch (e) {}
+			var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+			var eff = pref === 'auto' ? (sysDark ? 'night' : 'dawn') : pref;
+			var isDark = eff === 'night';
+			root.setAttribute('data-mwrt-pref', pref);
+			root.setAttribute('data-mwrt-theme', eff);
+			root.setAttribute('data-darkmode', isDark ? 'true' : 'false');
+			root.setAttribute('data-argon-mode', isDark ? 'dark' : 'light');
+			var meta = document.getElementById('mwrt-meta-theme');
+			if (meta)
+				meta.setAttribute('content', isDark ? '#0f121a' : (eff === 'silver' ? '#eef1f6' : '#f5ece8'));
+		})();
+	</script>
+	<link rel="icon" type="image/svg+xml" href="/luci-static/mwrt/icon/mwrt-logo.svg">
+	<link rel="apple-touch-icon" href="/luci-static/mwrt/icon/mwrt-logo.svg">
+	<link rel="stylesheet" href="/luci-static/mwrt/css/cascade.css?v={{ css_ver }}">
+	{% if (is_overview): %}
+	<link rel="stylesheet" href="/luci-static/carbon/dashboard.css?v={{ dash_ver }}" data-carbon-dash="1">
+	{% endif %}
+	{% if (node?.css): %}
+	<link rel="stylesheet" href="{{ resource }}/{{ node.css }}">
+	{% endif -%}
+	{% if (css): %}
+	<style>{{ css }}</style>
+	{% endif -%}
+	<script src="{{ dispatcher.build_url('admin/translations', dispatcher.lang) }}?v={{ version.luciversion }}"></script>
+	<script src="{{ resource }}/cbi.js?v={{ version.luciversion }}"></script>
+	<script>window.__mwrtJsVer = '{{ js_ver }}';</script>
+</head>
+<body
+	class="mwrt-body lang_{{ dispatcher.lang }}{% if (ctx.authsession): %} logged-in{% endif %}{% if (is_overview): %} cb-has-dash{% endif %}"
+	data-page="{{ entityencode(page_id, true) }}"
+	data-mwrt-version="{{ entityencode(raw_ver, true) }}"
+	data-mwrt-kernel="{{ entityencode(short_kernel, true) }}">
+
+	<a class="skip-link" href="#maincontent">{{ _('Skip to content') }}</a>
+
+	<div class="mwrt-ambient" aria-hidden="true"></div>
+
+	<div class="mwrt-app main">
+		<!-- Left Floating Frosted-Glass Sidebar -->
+		<aside class="mwrt-sidebar main-left" id="mainmenu" aria-label="主导航">
+			<div class="mwrt-brand-row">
+				<a class="mwrt-brand-link" href="{{ dispatcher.build_url('admin/status/overview') }}" title="mwrt · ZTE U60 Pro">
+					<span class="mwrt-squircle-logo" aria-hidden="true">
+						<svg viewBox="0 0 64 64" fill="none">
+							<defs>
+								<linearGradient id="mw-bg" x1="12" y1="2" x2="52" y2="62" gradientUnits="userSpaceOnUse">
+									<stop offset="0%" stop-color="#FF975C"/>
+									<stop offset="48%" stop-color="#FA6735"/>
+									<stop offset="100%" stop-color="#EA471B"/>
+								</linearGradient>
+								<radialGradient id="mw-shine" cx="28" cy="10" r="34" gradientUnits="userSpaceOnUse">
+									<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+									<stop offset="55%" stop-color="#FFD3B8" stop-opacity="0.12"/>
+									<stop offset="100%" stop-color="#FA6735" stop-opacity="0"/>
+								</radialGradient>
+								<linearGradient id="mw-rim" x1="16" y1="1" x2="48" y2="63" gradientUnits="userSpaceOnUse">
+									<stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+									<stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+									<stop offset="100%" stop-color="#FFD2BA" stop-opacity="0.34"/>
+								</linearGradient>
+							</defs>
+							<rect width="64" height="64" rx="16" fill="url(#mw-bg)"/>
+							<rect width="64" height="64" rx="16" fill="url(#mw-shine)"/>
+							<rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="url(#mw-rim)" stroke-width="1.5"/>
+							<!-- Radio Tower ((A)) -->
+							<path d="M21.2 19.2a15.5 15.5 0 0 0 0 21.6M42.8 19.2a15.5 15.5 0 0 1 0 21.6" stroke="#FFF" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.92"/>
+							<path d="M25.6 23.6a9.3 9.3 0 0 0 0 12.8M38.4 23.6a9.3 9.3 0 0 1 0 12.8" stroke="#FFF" stroke-width="3.2" stroke-linecap="round"/>
+							<circle cx="32" cy="30" r="3.1" fill="#FFF"/>
+							<path d="M32 33.2L26.2 48.5M32 33.2L37.8 48.5M28.1 43.2h7.8" stroke="#FFF" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>
+						</svg>
+					</span>
+					<span class="mwrt-brand-meta">
+						<strong class="mwrt-brand-name">mwrt</strong>
+						<span class="mwrt-brand-sub">U60 Pro · {{ short_kernel }}</span>
+					</span>
+				</a>
+				<span class="mwrt-ver-pill">{{ raw_ver }}</span>
+			</div>
+
+			<div class="mwrt-side-controls">
+				<div class="mwrt-seg mwrt-nav-seg" id="mwrt-nav-mode" role="radiogroup" aria-label="菜单模式" style="--n:2;--i:0">
+					<button type="button" class="mwrt-seg-btn" data-mode="common" role="radio" aria-checked="true">常用</button>
+					<button type="button" class="mwrt-seg-btn" data-mode="advanced" role="radio" aria-checked="false">高级</button>
+				</div>
+				<button type="button" class="mwrt-layout-trigger" id="mwrt-layout-btn">
+					<span>仪表盘布局</span>
+				</button>
+			</div>
+
+			<div class="mwrt-nav-scroll" id="mwrt-nav-wrap">
+				<!-- Populated dynamically by menu-mwrt.js -->
+			</div>
+
+			<div class="mwrt-side-foot">
+				<a class="mwrt-foot-link mwrt-foot-gh" href="https://github.com/Jack-bin183/Mwrt-Mu5250" target="_blank" rel="noopener noreferrer" title="GitHub: Jack-bin183/Mwrt-Mu5250">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 19 4.77 5.07 5.07 0 0 0 18.91 1S17.73.65 15 2.48a13.38 13.38 0 0 0-7 0C5.27.65 4.09 1 4.09 1A5.07 5.07 0 0 0 4 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 8 18.13V22"/>
+					</svg>
+					<span>GitHub</span>
+				</a>
+				<a class="mwrt-foot-link" href="https://mwrt.me" target="_blank" rel="noopener noreferrer" title="https://mwrt.me">mwrt 官网</a>
+				<a class="mwrt-foot-link mwrt-foot-logout" href="{{ dispatcher.build_url('admin/logout') }}">退出</a>
+			</div>
+		</aside>
+
+		<div class="mwrt-scrim darkMask" id="mwrt-scrim"></div>
+
+		<!-- Right Main Workspace -->
+		<div class="mwrt-workspace main-right">
+			<header class="mwrt-topbar">
+				<div class="mwrt-topbar-left">
+					<button type="button" class="mwrt-burger showSide" id="mwrt-burger" aria-label="展开导航菜单" aria-controls="mainmenu" aria-expanded="false">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+							<path d="M4 7h16M4 12h16M4 17h16"/>
+						</svg>
+					</button>
+					<div class="mwrt-title-wrap">
+						<h1 class="mwrt-page-title" id="mwrt-page-title">{{ init_title }}</h1>
+						<p class="mwrt-page-sub" id="mwrt-page-sub">{{ init_sub }}</p>
+					</div>
+				</div>
+
+				<div class="mwrt-topbar-right">
+					<div class="status mwrt-indicators" id="indicators"></div>
+
+					<button type="button" class="mwrt-search-pill" id="mwrt-search-btn" title="快速跳转 (⌘K / Ctrl+K)">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<circle cx="10.8" cy="10.8" r="6.3"/>
+							<path d="M15.5 15.5L20 20"/>
+						</svg>
+						<span>快速跳转...</span>
+					</button>
+
+					<div class="mwrt-seg mwrt-theme-seg" id="mwrt-theme-seg" role="radiogroup" aria-label="外观风格" style="--n:4;--i:0">
+						<button type="button" class="mwrt-seg-btn" data-theme="dawn" role="radio" aria-checked="true">晨曦</button>
+						<button type="button" class="mwrt-seg-btn" data-theme="silver" role="radio" aria-checked="false">银雾</button>
+						<button type="button" class="mwrt-seg-btn" data-theme="night" role="radio" aria-checked="false">夜幕</button>
+						<button type="button" class="mwrt-seg-btn" data-theme="auto" role="radio" aria-checked="false">自动</button>
+					</div>
+
+					<button type="button" class="mwrt-pill-btn mwrt-pill-tint" id="mwrt-telemetry-btn" title="查看实时硬件与蜂窝数据">
+						<span>设备数据</span>
+					</button>
+
+					<button type="button" class="mwrt-pill-btn mwrt-pill-glass" id="mwrt-refresh-btn" title="立即刷新当前数据">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.7"/>
+							<path d="M20 4v4.7h-4.7"/>
+						</svg>
+						<span>刷新</span>
+					</button>
+				</div>
+			</header>
+
+			<main id="maincontent" class="mwrt-main" tabindex="-1">
+				<div class="container mwrt-container">
+					{% if (getuid() == 0 && getspnam('root')?.pwdp === ''): %}
+					<div class="alert-message warning">
+						<h4>{{ _('No password set!') }}</h4>
+						<p>{{ _('There is no password set on this router. Please configure a root password to protect the web interface.') }}</p>
+						{% if (dispatcher.lookup("admin/system/admin")): %}
+						<div class="right"><a class="btn cbi-button cbi-button-apply" href="{{ dispatcher.build_url("admin/system/admin") }}">{{ _('Go to password configuration...') }}</a></div>
+						{% endif %}
+					</div>
+					{% endif %}
+
+					<noscript>
+						<div class="alert-message error">
+							<h4>{{ _('JavaScript required!') }}</h4>
+							<p>{{ _('You must enable JavaScript in your browser or LuCI will not work properly.') }}</p>
+						</div>
+					</noscript>
+
+					<ul id="modemenu" style="display:none"></ul>
+					<div id="tabmenu" style="display:none"></div>

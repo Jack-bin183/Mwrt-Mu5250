@@ -1,0 +1,19 @@
+{
+  "name": "mwrt · ZTE U60 Pro",
+  "short_name": "mwrt",
+  "description": "mwrt (ZTE U60 Pro) 5G 基带 · 邻区监测 · Wi-Fi 7 · 移动管理控制台",
+  "start_url": "/u60/",
+  "scope": "/u60/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4ece8",
+  "theme_color": "#f4ece8",
+  "icons": [
+    {
+      "src": "/u60/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

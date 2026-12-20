@@ -1,0 +1,115 @@
+{
+	"admin/modem": {
+		"title": "蜂窝与基带",
+		"order": 15,
+		"action": {
+			"type": "firstchild",
+			"recurse": true
+		},
+		"depends": {
+			"acl": [ "luci-app-u60" ]
+		}
+	},
+
+	"admin/modem/overview": {
+		"title": "蜂窝状态总览",
+		"order": 1,
+		"action": {
+			"type": "view",
+			"path": "u60/modem"
+		}
+	},
+
+	"admin/modem/neighbors": {
+		"title": "邻区信号与信令",
+		"order": 2,
+		"action": {
+			"type": "view",
+			"path": "u60/neighbors"
+		}
+	},
+
+	"admin/modem/locks": {
+		"title": "双卡网络与频段",
+		"order": 3,
+		"action": {
+			"type": "view",
+			"path": "u60/locks"
+		}
+	},
+
+	"admin/modem/euicc": {
+		"title": "外插 eSIM 写卡",
+		"order": 4,
+		"action": {
+			"type": "view",
+			"path": "u60/euicc"
+		},
+		"depends": {
+			"acl": [ "luci-app-u60", "luci-app-u60-euicc" ]
+		}
+	},
+
+	"admin/modem/voice": {
+		"title": "语音通话与 SIP",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "u60/voice"
+		}
+	},
+
+	"admin/modem/tools": {
+		"title": "短信与工具",
+		"order": 6,
+		"action": {
+			"type": "view",
+			"path": "u60/tools"
+		}
+	},
+
+	"admin/modem/screen": {
+		"title": "机身屏幕与移动端",
+		"order": 7,
+		"action": {
+			"type": "view",
+			"path": "u60/screen"
+		}
+	},
+
+	"admin/network/u60wifi": {
+		"title": "Wi-Fi 7 无线网络",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "u60/wifi"
+		},
+		"depends": {
+			"acl": [ "luci-app-u60" ]
+		}
+	},
+
+	"admin/network/u60repeater": {
+		"title": "无线中继 (WISP)",
+		"order": 6,
+		"action": {
+			"type": "view",
+			"path": "u60/repeater"
+		},
+		"depends": {
+			"acl": [ "luci-app-u60" ]
+		}
+	},
+
+	"admin/services/u60kmods": {
+		"title": "内核模块管理",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "u60/kmods"
+		},
+		"depends": {
+			"acl": [ "luci-app-u60" ]
+		}
+	}
+}

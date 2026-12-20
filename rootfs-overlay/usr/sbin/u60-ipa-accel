@@ -1,0 +1,152 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# u60-ipa-accel: Runtime controller, dynamic bridge-port flowtable binder & status reporter
+# for Mainline 7.3.9 (IPAv5.5 HW CSUM + Raw-IP<->802.3 Direct Flowtable)
+# with automatic 5.15 IPAv5.5 + WDI3 fallback compatibility.
+set -u
+
+ACTION="${1:-status}"
+STATE_DIR="/data/openwrt-custom/state"
+DISABLED_FLAG="$STATE_DIR/ipa-accel.disabled"
+LOCK_FILE="/tmp/u60-ipa-accel.lock"
+
+json_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\r\n'
+}
+
+is_mainline_ipa() {
+	[ ! -c /dev/ipa ] && [ -d /sys/class/net/rmnet_ipa0 ]
+}
+
+sync_mainline_flowtable() {
+	[ -f "$DISABLED_FLAG" ] && return 0
+	_fo="$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)"
+	_fo_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)"
+	if [ "$_fo" != "1" ] || [ "$_fo_hw" != "1" ]; then
+		uci -q set firewall.@defaults[0].flow_offloading='1'
+		uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+		uci -q commit firewall 2>/dev/null || :
+		/etc/init.d/firewall reload >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1 || :
+	fi
+	command -v nft >/dev/null 2>&1 || return 0
+	nft list table inet fw4 >/dev/null 2>&1 || return 0
+
+	# 1. Bind all live physical bridge slave ports (wlan0, wlan2, usb0, eth0) + rmnet_data0 into flowtable ft
+	#    so nft_flowtable_find_dev() succeeds for both Wi-Fi 7 (ath12k WDI3_V2 HW offload) and USB CDC-NCM/RNDIS!
+	_devs=""
+	for _if in rmnet_data0 wlan0 wlan2 usb0 ncm0 ecm0 rndis0 eth0; do
+		if [ -d "/sys/class/net/$_if" ]; then
+			if [ -z "$_devs" ]; then
+				_devs="\"$_if\""
+			else
+				_devs="$_devs, \"$_if\""
+			fi
+		fi
+	done
+	if [ -n "$_devs" ]; then
+		nft add flowtable inet fw4 ft "{ hook ingress priority filter; devices = { $_devs }; flags offload; counter; }" 2>/dev/null || :
+	fi
+
+	# 2. Ensure conntrack packet accounting is active and offload after 3-way handshake (ct packets >= 4)
+	#    while keeping port 53 local DNS on dnsmasq!
+	[ -w /proc/sys/net/netfilter/nf_conntrack_acct ] && echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null || :
+	_fwd="$(nft -a list chain inet fw4 forward 2>/dev/null || :)"
+	if printf '%s\n' "$_fwd" | grep -q 'flow add @ft' && ! printf '%s\n' "$_fwd" | grep -q 'ct packets >= 4'; then
+		_hdl="$(printf '%s\n' "$_fwd" | awk '/flow add @ft/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1); exit}')"
+		if [ -n "$_hdl" ]; then
+			nft replace rule inet fw4 forward handle "$_hdl" meta l4proto \{ tcp, udp \} th dport != 53 th sport != 53 ct packets \>= 4 flow add @ft comment '"!u60: Direct WDI3 HW offload (IPAv5.5+WDI3)"' 2>/dev/null || :
+		fi
+	fi
+}
+
+print_mainline_status() {
+	_ok="${1:-true}"
+	_err="${2:-}"
+	_en="true"
+	[ -f "$DISABLED_FLAG" ] && _en="false"
+	[ "$_en" = "true" ] && sync_mainline_flowtable
+	_fo="$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)"
+	_act="false"
+	[ "$_en" = "true" ] && [ "$_fo" = "1" ] && _act="true"
+	if [ -r /proc/net/nf_conntrack ]; then
+		_off_cnt="$(grep -c '\[OFFLOAD\]' /proc/net/nf_conntrack 2>/dev/null || true)"
+	elif command -v conntrack >/dev/null 2>&1; then
+		_off_cnt="$(conntrack -L 2>/dev/null | grep -c '\[OFFLOAD\]' || true)"
+	else
+		_off_cnt="$(nft list chain inet fw4 forward 2>/dev/null | awk '/flow add @ft/ {for(i=1;i<=NF;i++) if($i=="packets") {print $(i+1); exit}}')"
+	fi
+	case "$_off_cnt" in ''|*[!0-9]*) _off_cnt=0 ;; esac
+	_cfg="0"
+	[ "$_act" = "true" ] && _cfg="IPAv6.0-DDRNAT+WDI3_V2+HW-FT(${_off_cnt})"
+	_krel="$(uname -r 2>/dev/null || echo 7.3.9-u60pro)"
+
+	_wdi3_rx="$(awk '/^hw_fnr_dl_v4_offload:/{dl4=$3} /^hw_fnr_dl_v6_offload:/{dl6=$3} END{sub(/bytes=/,"",dl4); sub(/bytes=/,"",dl6); print (dl4+0)+(dl6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
+	_wdi3_tx="$(awk '/^hw_fnr_ul_v4_offload:/{ul4=$3} /^hw_fnr_ul_v6_offload:/{ul6=$3} END{sub(/bytes=/,"",ul4); sub(/bytes=/,"",ul6); print (ul4+0)+(ul6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
+	_wdi3_rx_pkts="$(awk '/^hw_fnr_dl_v4_offload:/{dl4=$2} /^hw_fnr_dl_v6_offload:/{dl6=$2} END{sub(/pkts=/,"",dl4); sub(/pkts=/,"",dl6); print (dl4+0)+(dl6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
+	_wdi3_tx_pkts="$(awk '/^hw_fnr_ul_v4_offload:/{ul4=$2} /^hw_fnr_ul_v6_offload:/{ul6=$2} END{sub(/pkts=/,"",ul4); sub(/pkts=/,"",ul6); print (ul4+0)+(ul6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
+	_ipa_rx="$(cat /sys/class/net/rmnet_ipa0/statistics/rx_bytes 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/rx_bytes 2>/dev/null || echo 0)"
+	_ipa_tx="$(cat /sys/class/net/rmnet_ipa0/statistics/tx_bytes 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/tx_bytes 2>/dev/null || echo 0)"
+	_ipa_rx_pkts="$(cat /sys/class/net/rmnet_ipa0/statistics/rx_packets 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/rx_packets 2>/dev/null || echo 0)"
+	_ipa_tx_pkts="$(cat /sys/class/net/rmnet_ipa0/statistics/tx_packets 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/tx_packets 2>/dev/null || echo 0)"
+	_hw_rx="$(awk -v a="${_ipa_rx:-0}" -v b="${_wdi3_rx:-0}" 'BEGIN{printf "%.0f", a+b}')"
+	_hw_tx="$(awk -v a="${_ipa_tx:-0}" -v b="${_wdi3_tx:-0}" 'BEGIN{printf "%.0f", a+b}')"
+	_hw_rx_pkts="$(awk -v a="${_ipa_rx_pkts:-0}" -v b="${_wdi3_rx_pkts:-0}" 'BEGIN{printf "%.0f", a+b}')"
+	_hw_tx_pkts="$(awk -v a="${_ipa_tx_pkts:-0}" -v b="${_wdi3_tx_pkts:-0}" 'BEGIN{printf "%.0f", a+b}')"
+
+	if [ -n "$_err" ]; then
+		printf '{"ok":%s,"error":"%s","supported":true,"enabled":%s,"active":%s,"kernel_native":true,"ipacm_running":false,"ipacm_pid":0,"wdi3_active":%s,"wdi3_config":"%s","ini_gipaconfig":"%s","pkt_threshold":4,"offload_flows":%s,"wan_iface":"rmnet_data0","hw_rx_bytes":%s,"hw_tx_bytes":%s,"hw_rx_pkts":%s,"hw_tx_pkts":%s,"wdi3_rx_bytes":%s,"wdi3_tx_bytes":%s,"kernel":"%s"}\n' \
+			"$_ok" "$(json_escape "$_err")" "$_en" "$_act" "$_act" "$_cfg" "$_cfg" "$_off_cnt" \
+			"${_hw_rx:-0}" "${_hw_tx:-0}" "${_hw_rx_pkts:-0}" "${_hw_tx_pkts:-0}" \
+			"${_wdi3_rx:-0}" "${_wdi3_tx:-0}" "$(json_escape "$_krel")"
+	else
+		printf '{"ok":%s,"supported":true,"enabled":%s,"active":%s,"kernel_native":true,"ipacm_running":false,"ipacm_pid":0,"wdi3_active":%s,"wdi3_config":"%s","ini_gipaconfig":"%s","pkt_threshold":4,"offload_flows":%s,"wan_iface":"rmnet_data0","hw_rx_bytes":%s,"hw_tx_bytes":%s,"hw_rx_pkts":%s,"hw_tx_pkts":%s,"wdi3_rx_bytes":%s,"wdi3_tx_bytes":%s,"kernel":"%s"}\n' \
+			"$_ok" "$_en" "$_act" "$_act" "$_cfg" "$_cfg" "$_off_cnt" \
+			"${_hw_rx:-0}" "${_hw_tx:-0}" "${_hw_rx_pkts:-0}" "${_hw_tx_pkts:-0}" \
+			"${_wdi3_rx:-0}" "${_wdi3_tx:-0}" "$(json_escape "$_krel")"
+	fi
+}
+
+if is_mainline_ipa; then
+	case "$ACTION" in
+		sync)
+			sync_mainline_flowtable
+			exit 0
+			;;
+		status)
+			print_mainline_status true ""
+			exit 0
+			;;
+		enable|1|on|true)
+			exec 9>"$LOCK_FILE"
+			flock -w 30 9 || { print_mainline_status false "另一个加速切换任务正在执行中"; exit 1; }
+			rm -f "$DISABLED_FLAG" 2>/dev/null || :
+			uci -q set firewall.@defaults[0].flow_offloading='1'
+			uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+			uci -q commit firewall 2>/dev/null || :
+			/etc/init.d/firewall reload >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1 || :
+			sync_mainline_flowtable
+			[ -x /usr/libexec/u60-perf-tune.sh ] && /usr/libexec/u60-perf-tune.sh runtime >/dev/null 2>&1 || :
+			: > /tmp/.u60-force-slow 2>/dev/null || :
+			print_mainline_status true ""
+			exit 0
+			;;
+		disable|0|off|false)
+			exec 9>"$LOCK_FILE"
+			flock -w 30 9 || { print_mainline_status false "另一个加速切换任务正在执行中"; exit 1; }
+			mkdir -p "$STATE_DIR" 2>/dev/null || :
+			echo 1 > "$DISABLED_FLAG" 2>/dev/null || :
+			uci -q set firewall.@defaults[0].flow_offloading='0'
+			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+			uci -q commit firewall 2>/dev/null || :
+			/etc/init.d/firewall reload >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1 || :
+			: > /tmp/.u60-force-slow 2>/dev/null || :
+			print_mainline_status true ""
+			exit 0
+			;;
+	esac
+fi
+
+if [ -x /usr/sbin/u60-ipa-ctl ]; then
+	exec /usr/sbin/u60-ipa-ctl "$ACTION"
+fi
+printf '{"ok":false,"supported":false,"enabled":false,"active":false}\n'

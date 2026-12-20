@@ -1,0 +1,167 @@
+#!/bin/sh
+# Auto-bridge dynamic USB gadget network interfaces for Mac (ECM/NCM),
+# Windows (RNDIS/NCM), iPhone (ECM/NCM), and Android (ECM/RNDIS/NCM),
+# plus xHCI external USB 1G/2.5G/5G RJ45 Ethernet NICs (eth0 / usb*) on Mainline 7.3.9.
+
+sync_ml_ft() {
+	if [ ! -c /dev/ipa ] && [ -x /usr/sbin/u60-ipa-accel ]; then
+		/usr/sbin/u60-ipa-accel sync >/dev/null 2>&1 &
+	fi
+}
+
+case "$INTERFACE" in
+	ecm0|rndis0|ncm0|usb[0-9]*)
+		if [ "$ACTION" = "add" ] || [ "$ACTION" = "register" ]; then
+			case "$INTERFACE" in
+				usb*)
+					devpath="$(readlink "/sys/class/net/$INTERFACE" 2>/dev/null || :)"
+					case "$devpath" in
+						*xhci*)
+							if [ -d /sys/class/net/br-lan ] && [ ! -L "/sys/class/net/$INTERFACE/master" ] && [ ! -L "/sys/class/net/br-lan/brif/$INTERFACE" ]; then
+								ip link set dev "$INTERFACE" master br-lan 2>/dev/null || :
+							fi
+							ip link set dev "$INTERFACE" txqueuelen 2000 2>/dev/null || :
+							ip link set dev "$INTERFACE" up 2>/dev/null || :
+							for rxq in /sys/class/net/$INTERFACE/queues/rx-*; do
+								[ -d "$rxq" ] || continue
+								echo d > "$rxq/rps_cpus" 2>/dev/null || :
+								echo 4096 > "$rxq/rps_flow_cnt" 2>/dev/null || :
+							done
+							sync_ml_ft
+							exit 0
+							;;
+					esac
+					;;
+			esac
+			[ -f /dev/.u60-usb-bind.lock ] && exit 0
+			[ "$(cat /sys/class/power/zte_power/powerbank_zte/online_mbb 2>/dev/null || echo 0)" = "1" ] && exit 0
+			[ "$(cat /sys/devices/platform/soc/a600000.ssusb/mode 2>/dev/null || :)" = "host" ] && exit 0
+			case "$(cat /sys/class/typec/port0/data_role 2>/dev/null || :)" in *"[host]"*) exit 0 ;; esac
+			[ -n "$(cat /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || :)" ] || exit 0
+			_act_uif="$(cat /sys/kernel/config/usb_gadget/g1/configs/c.1/f1/ifname 2>/dev/null || :)"
+			case "$_act_uif" in
+				""|*"("*|*" "*) ;;
+				*) [ "$INTERFACE" = "$_act_uif" ] || exit 0 ;;
+			esac
+			if [ -d "/sys/class/net/$INTERFACE" ]; then
+				USB_DEV_PFX=""
+				[ -f /tmp/.u60-usb-ids ] && . /tmp/.u60-usb-ids 2>/dev/null || :
+				bmac="$(tr 'A-F' 'a-f' < /sys/class/net/br-lan/address 2>/dev/null || echo "02:52:50:00:01:fe")"
+				if [ -z "$USB_DEV_PFX" ]; then
+					_m1="${bmac%%:*}"; _r="${bmac#*:}"
+					_m2="${_r%%:*}";   _r="${_r#*:}"
+					_m3="${_r%%:*}";   _r="${_r#*:}"
+					_m4="${_r%%:*}";   _r="${_r#*:}"
+					_m5="${_r%%:*}"
+					_d5="$(printf '%02x' $(( (0x${_m5:-01} + 1) & 0xff )) 2>/dev/null || echo 02)"
+					USB_DEV_PFX="${_m1:-02}:${_m2:-52}:${_m3:-50}:${_m4:-00}:${_d5}"
+				fi
+				case "$INTERFACE" in
+					ecm0)      tmac="${USB_DEV_PFX}:fe" ;;
+					rndis0)    tmac="${USB_DEV_PFX}:fd" ;;
+					ncm0|usb1) tmac="${USB_DEV_PFX}:fc" ;;
+					usb2)      tmac="${USB_DEV_PFX}:fa" ;;
+					usb3)      tmac="${USB_DEV_PFX}:f9" ;;
+					*)
+						if [ -d /sys/class/net/ecm0 ] || [ -L /sys/class/net/ecm0 ]; then
+							tmac="${USB_DEV_PFX}:fb"
+						else
+							tmac="${USB_DEV_PFX}:fe"
+						fi
+						;;
+				esac
+				cmac="$(tr 'A-F' 'a-f' < "/sys/class/net/$INTERFACE/address" 2>/dev/null || :)"
+				if [ -z "$cmac" ]; then
+					cmac="$(ip link show dev "$INTERFACE" 2>/dev/null | awk '/link\/ether/{print tolower($2); exit}')"
+				fi
+				w0mac="$(tr 'A-F' 'a-f' < /sys/class/net/wlan0/address 2>/dev/null || :)"
+				w2mac="$(tr 'A-F' 'a-f' < /sys/class/net/wlan2/address 2>/dev/null || :)"
+				has_master=0
+				{ [ -L "/sys/class/net/$INTERFACE/master" ] || [ -L "/sys/class/net/br-lan/brif/$INTERFACE" ]; } && has_master=1
+				if [ "$has_master" = "0" ] && { [ -z "$cmac" ] || [ "$cmac" = "$bmac" ] || [ "$cmac" = "00:00:00:00:00:00" ] || \
+				   { [ -n "$w0mac" ] && [ "$cmac" = "$w0mac" ]; } || { [ -n "$w2mac" ] && [ "$cmac" = "$w2mac" ]; }; }; then
+					ip link set dev "$INTERFACE" down 2>/dev/null || :
+					ip link set dev "$INTERFACE" address "$tmac" 2>/dev/null || :
+				fi
+				if [ -d /sys/class/net/br-lan ] && [ "$has_master" = "0" ]; then
+					ip link set dev "$INTERFACE" master br-lan 2>/dev/null || :
+				fi
+				ip link set dev "$INTERFACE" txqueuelen 2000 2>/dev/null || :
+				ip link set dev "$INTERFACE" up 2>/dev/null || :
+				for rxq in /sys/class/net/$INTERFACE/queues/rx-*; do
+					[ -d "$rxq" ] || continue
+					echo d > "$rxq/rps_cpus" 2>/dev/null || :
+					echo 4096 > "$rxq/rps_flow_cnt" 2>/dev/null || :
+				done
+				sync_ml_ft
+			fi
+		fi
+		;;
+	eth[0-9]*)
+		# External USB Host Ethernet NICs (e.g. RTL8156 2.5G / AX88179 / AQC111 on xHCI)
+		if [ "$ACTION" = "add" ] || [ "$ACTION" = "register" ]; then
+			devpath="$(readlink "/sys/class/net/$INTERFACE" 2>/dev/null || :)"
+			case "$devpath" in
+				*xhci*|*usb*)
+					if [ -d /sys/class/net/br-lan ] && [ ! -L "/sys/class/net/$INTERFACE/master" ] && [ ! -L "/sys/class/net/br-lan/brif/$INTERFACE" ]; then
+						ip link set dev "$INTERFACE" master br-lan 2>/dev/null || :
+					fi
+					ip link set dev "$INTERFACE" txqueuelen 2000 2>/dev/null || :
+					ip link set dev "$INTERFACE" up 2>/dev/null || :
+					for rxq in /sys/class/net/$INTERFACE/queues/rx-*; do
+						[ -d "$rxq" ] || continue
+						echo d > "$rxq/rps_cpus" 2>/dev/null || :
+						echo 4096 > "$rxq/rps_flow_cnt" 2>/dev/null || :
+					done
+					sync_ml_ft
+					;;
+			esac
+		fi
+		;;
+	br-lan)
+		if [ "$ACTION" = "add" ] || [ "$ACTION" = "register" ]; then
+			if [ ! -f /dev/.u60-usb-bind.lock ] && \
+			   [ "$(cat /sys/class/power/zte_power/powerbank_zte/online_mbb 2>/dev/null || echo 0)" != "1" ] && \
+			   [ "$(cat /sys/devices/platform/soc/a600000.ssusb/mode 2>/dev/null || :)" != "host" ] && \
+			   [ -n "$(cat /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null || :)" ]; then
+				case "$(cat /sys/class/typec/port0/data_role 2>/dev/null || :)" in
+					*"[host]"*) ;;
+					*)
+						_act_uif="$(cat /sys/kernel/config/usb_gadget/g1/configs/c.1/f1/ifname 2>/dev/null || :)"
+						case "$_act_uif" in
+							""|*"("*|*" "*) ;;
+							*)
+								if [ -d "/sys/class/net/$_act_uif" ] && [ ! -d "/sys/class/net/$_act_uif/brport" ]; then
+									ip link set dev "$_act_uif" master br-lan txqueuelen 2000 up 2>/dev/null || :
+								fi
+								;;
+						esac
+						;;
+				esac
+			fi
+			for eif in /sys/class/net/eth[0-9]* /sys/class/net/usb[0-9]*; do
+				[ -d "$eif" ] || continue
+				ename="${eif##*/}"
+				epath="$(readlink "$eif" 2>/dev/null || :)"
+				case "$ename:$epath" in
+					eth*:*xhci*|eth*:*usb*|usb*:*xhci*)
+						if [ ! -L "/sys/class/net/$ename/master" ] && [ ! -L "/sys/class/net/br-lan/brif/$ename" ]; then
+							ip link set dev "$ename" master br-lan 2>/dev/null || :
+						fi
+						ip link set dev "$ename" txqueuelen 2000 up 2>/dev/null || :
+						;;
+				esac
+			done
+			if [ -d /sys/class/net/wlan2 ] && [ ! -d /sys/class/net/wlan2/brport ] && \
+			   { [ -f /var/run/hostapd-u60/wlan2.conf ] || [ -f /var/run/hostapd-u60/wlan2-link1.conf ]; }; then
+				ip link set dev wlan2 master br-lan 2>/dev/null || :
+			fi
+			if [ -d /sys/class/net/wlan0 ] && [ ! -d /sys/class/net/wlan0/brport ] && \
+			   [ -f /var/run/hostapd-u60/wlan0.conf ] && [ ! -f /var/run/hostapd-u60/wpa_supplicant-wlan0.conf ] && \
+			   [ "$(uci -q get u60_wifi.repeater.enabled 2>/dev/null)" != "1" ]; then
+				ip link set dev wlan0 master br-lan 2>/dev/null || :
+			fi
+			sync_ml_ft
+		fi
+		;;
+esac

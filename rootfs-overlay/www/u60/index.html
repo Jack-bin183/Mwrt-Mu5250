@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-mwrt-pref="dawn" data-mwrt-theme="dawn" data-darkmode="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="mwrt">
+  <meta name="theme-color" content="#f4ece8" id="mwrt-meta-theme">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <title>mwrt · ZTE U60 Pro 移动控制台</title>
+  <link rel="manifest" href="/u60/manifest.webmanifest?v=20261219-mwrt1">
+  <link rel="icon" type="image/svg+xml" href="/u60/icon.svg?v=20261219-mwrt1">
+  <link rel="apple-touch-icon" href="/u60/icon.svg?v=20261219-mwrt1">
+  <link rel="stylesheet" href="/u60/app.css?v=20261219-mwrt1">
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var META_COLORS = { dawn: '#f4ece8', silver: '#eef2f7', night: '#0b0e17' };
+
+      function applyMwrtAppearance(pref, save) {
+        if (pref !== 'dawn' && pref !== 'silver' && pref !== 'night' && pref !== 'auto') {
+          pref = 'dawn';
+        }
+        if (save) {
+          try { localStorage.setItem('mwrt.appearance', pref); } catch (e) {}
+        }
+        var sysDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        var eff = pref === 'auto' ? (sysDark ? 'night' : 'dawn') : pref;
+        var isDark = eff === 'night';
+        root.setAttribute('data-mwrt-pref', pref);
+        root.setAttribute('data-mwrt-theme', eff);
+        root.setAttribute('data-darkmode', isDark ? 'true' : 'false');
+        var meta = document.getElementById('mwrt-meta-theme');
+        if (meta) meta.setAttribute('content', META_COLORS[eff] || '#f4ece8');
+        window.dispatchEvent(new CustomEvent('mwrt-theme-change', { detail: { pref: pref, eff: eff, dark: isDark } }));
+      }
+
+      var savedPref = 'dawn';
+      try {
+        var sp = localStorage.getItem('mwrt.appearance');
+        if (sp === 'dawn' || sp === 'silver' || sp === 'night' || sp === 'auto') savedPref = sp;
+      } catch (e) {}
+      applyMwrtAppearance(savedPref, false);
+      window.__setMwrtAppearance = applyMwrtAppearance;
+
+      if (window.matchMedia) {
+        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        if (mq && mq.addEventListener) {
+          mq.addEventListener('change', function () {
+            if ((root.getAttribute('data-mwrt-pref') || 'dawn') === 'auto') {
+              applyMwrtAppearance('auto', false);
+            }
+          });
+        }
+      }
+
+      function checkStandalone() {
+        return !!window.navigator.standalone ||
+          (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      }
+      var baseWinH = 0;
+      var lastLand = null;
+      var hasTouch = ('ontouchstart' in window) || ((navigator && navigator.maxTouchPoints) > 0);
+      function syncViewport() {
+        var isStandalone = checkStandalone();
+        root.classList.toggle('ios-pwa', isStandalone);
+        var winH = window.innerHeight || root.clientHeight || 0;
+        var vvH = (window.visualViewport && window.visualViewport.height)
+          ? Math.round(window.visualViewport.height)
+          : winH;
+        var scr = window.screen;
+        var isLand = (window.matchMedia && window.matchMedia('(orientation: landscape)').matches) ||
+          Math.abs(window.orientation || 0) === 90;
+        if (lastLand !== isLand) {
+          baseWinH = winH;
+          lastLand = isLand;
+        }
+        var sMin = scr ? Math.min(scr.width || 0, scr.height || 0) : 0;
+        var sMax = scr ? Math.max(scr.width || 0, scr.height || 0) : 0;
+        var scrH = isLand ? sMin : sMax;
+        var effH = vvH || winH;
+        var active = document.activeElement;
+        var editing = !!(active && (active.isContentEditable ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName || '')));
+        if (!editing && winH > 0) {
+          baseWinH = hasTouch ? Math.max(baseWinH, winH) : winH;
+        }
+        var refH = Math.max(winH, baseWinH);
+        var kbOpen = editing && refH > 0 && effH > 0 && (refH - effH) > 100;
+        root.classList.toggle('kb-open', kbOpen);
+
+        if (isStandalone && !kbOpen && scrH > 0 && winH > 0 && (scrH - winH) >= 0 && (scrH - winH) <= 110) {
+          root.style.setProperty('--app-h', scrH + 'px');
+        } else if (effH > 0) {
+          root.style.setProperty('--app-h', effH + 'px');
+        }
+      }
+      syncViewport();
+      window.addEventListener('resize', syncViewport);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', syncViewport);
+      }
+      window.addEventListener('orientationchange', function () { setTimeout(syncViewport, 80); });
+      window.addEventListener('pageshow', syncViewport);
+      document.addEventListener('focusin', syncViewport);
+      document.addEventListener('focusout', function () { setTimeout(syncViewport, 100); });
+    })();
+  </script>
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">
+          <img src="/u60/icon.svg?v=20261219-mwrt1" alt="">
+          <span class="brand-dot" id="hdr-dot"></span>
+        </span>
+        <div class="brand-meta">
+          <div class="brand-title" id="hdr-title">mwrt · U60 Pro</div>
+          <div class="brand-sub" id="hdr-sub">Mwrt 25.12.6 · 正在连接...</div>
+        </div>
+      </div>
+      <div class="hdr-pills">
+        <button type="button" class="pill pill-theme" id="btn-theme-cycle" title="切换外观风格">晨曦</button>
+        <span class="pill pill-bat" id="hdr-bat">--%</span>
+        <button type="button" class="icon-btn" id="btn-qr-open" title="Wi-Fi 二维码" aria-label="Wi-Fi 二维码">二维码</button>
+      </div>
+    </header>
+
+    <main id="main-view" class="main-scroll"></main>
+
+    <nav class="tabbar" id="tabbar">
+      <button class="tab-item active" data-tab="home">
+        <svg viewBox="0 0 24 24" class="tab-ic"><path d="M3 12l9-8 9 8v8a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>
+        <span>概览</span>
+      </button>
+      <button class="tab-item" data-tab="cell">
+        <svg viewBox="0 0 24 24" class="tab-ic"><path d="M4 18h2v2H4zm4-4h2v6H8zm4-4h2v10h-2zm4-4h2v14h-2zm4-4h2v18h-2z"/></svg>
+        <span>基带/邻区</span>
+      </button>
+      <button class="tab-item" data-tab="wifi">
+        <svg viewBox="0 0 24 24" class="tab-ic"><path d="M12 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm-4.9-2.8a7 7 0 0 1 9.8 0l1.4-1.4a9 9 0 0 0-12.6 0zm-3.5-3.5a12 12 0 0 1 16.8 0l1.4-1.4a14 14 0 0 0-19.6 0z"/></svg>
+        <span>Wi-Fi 7</span>
+      </button>
+      <button class="tab-item" data-tab="hub">
+        <svg viewBox="0 0 24 24" class="tab-ic"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.01-.24c1.12.37 2.33.57 3.58.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.61 21 3 13.39 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.46.57 3.58a1 1 0 0 1-.25 1.01l-2.2 2.2z"/></svg>
+        <span>通话/短信</span>
+      </button>
+      <button class="tab-item" data-tab="sys">
+        <svg viewBox="0 0 24 24" class="tab-ic"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm8.9 3a7.9 7.9 0 0 0-.2-1l2-1.6-2-3.4-2.4 1a8 8 0 0 0-1.7-1l-.4-2.6h-4l-.4 2.6a8 8 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.9 7.9 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a8 8 0 0 0 1.7 1l.4 2.6h4l.4-2.6a8 8 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.2-.7.2-1z"/></svg>
+        <span>设置/系统</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Login Overlay -->
+  <div id="login-modal" class="overlay hidden">
+    <div class="sheet login-sheet">
+      <div class="login-logo">
+        <img src="/u60/icon.svg?v=20261219-mwrt1" alt="mwrt">
+      </div>
+      <h2 class="login-heading">mwrt</h2>
+      <p class="muted">ZTE U60 Pro (MU5250) · 移动控制台</p>
+      <div class="seg-bar login-theme-seg" id="login-theme-seg">
+        <button type="button" class="seg-btn mwrt-app-btn" data-mwtheme="dawn">晨曦</button>
+        <button type="button" class="seg-btn mwrt-app-btn" data-mwtheme="silver">银雾</button>
+        <button type="button" class="seg-btn mwrt-app-btn" data-mwtheme="night">夜幕</button>
+        <button type="button" class="seg-btn mwrt-app-btn" data-mwtheme="auto">自动</button>
+      </div>
+      <form id="login-form">
+        <input type="text" id="login-user" class="ios-input" value="root" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="用户名">
+        <input type="password" id="login-pass" class="ios-input" autocomplete="current-password" placeholder="请输入管理密码">
+        <div class="login-opts-row">
+          <label class="login-remember" for="login-remember">
+            <input type="checkbox" id="login-remember">
+            <span>记住登录状态</span>
+          </label>
+          <a class="login-desk-link" href="/cgi-bin/luci/">桌面版后台 ›</a>
+        </div>
+        <button type="submit" class="btn-primary full">登录</button>
+      </form>
+      <div id="login-err" class="err-txt"></div>
+      <div class="mwrt-foot-links">
+        <a href="https://github.com/Jack-bin183/Mwrt-Mu5250" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <span>·</span>
+        <a href="https://mwrt.me" target="_blank" rel="noopener noreferrer">mwrt.me</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR / Sheet Modal -->
+  <div id="sheet-modal" class="overlay hidden">
+    <div class="sheet" id="sheet-body"></div>
+  </div>
+
+  <!-- Global Incoming / Active Call Floating Bar -->
+  <div id="call-float" class="call-float hidden"></div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/u60/sig-flow.js?v=20261220-mwrt2"></script>
+  <script src="/u60/app.js?v=20261220-mwrt2"></script>
+</body>
+</html>

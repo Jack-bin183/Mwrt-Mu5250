@@ -1,0 +1,92 @@
+#!/bin/sh
+# Safe hardware poweroff wrapper for OpenWrt 25.12.6 subreaper userspace on ZTE U60 Pro (B31).
+# Symmetrically holds dummy_vote_for_reboot wakelock, enforces single-entry anti-crash lock, stops WDS 5G cleanly,
+# saves battery %, flushes ZTE fuel-gauge state, records off-mode charging intent, and triggers ZTE PMIC poweroff.
+
+trap '' HUP INT TERM
+
+sysw() {
+	[ -w "$1" ] && { printf '%s\n' "$2" > "$1"; } 2>/dev/null || :
+}
+
+sysw /sys/power/autosleep off
+sysw /sys/power/wake_lock dummy_vote_for_reboot
+sysw /sys/module/qcom_dload_mode/parameters/download_mode 0
+
+if [ "${1:-}" = "-d" ]; then
+	shift
+	delay="${1:-1}"
+	[ $# -gt 0 ] && shift
+	(sleep "$delay"; exec /sbin/poweroff "$@") >/dev/null 2>&1 </dev/null &
+	exit 0
+fi
+
+mkdir /tmp/.u60-shutdown.lock 2>/dev/null || exit 0
+
+mkdir -p /data/openwrt-custom/state 2>/dev/null || :
+_cap="$(tr -d ' \t\r\n' < /sys/class/power_supply/battery/capacity 2>/dev/null || :)"
+case "$_cap" in
+	''|*[!0-9]*) ;;
+	*)
+		if [ "$_cap" -ge 1 ] && [ "$_cap" -le 100 ] 2>/dev/null; then
+			echo "$_cap" > /data/openwrt-custom/state/last_battery_pct 2>/dev/null || :
+			_rtc="$(tr -dc '0-9' < /sys/class/rtc/rtc0/since_epoch 2>/dev/null || :)"
+			[ -n "$_rtc" ] || _rtc="1"
+			for _cp in /cache/battery_percent /proc/1/root/cache/battery_percent; do
+				if [ -d "${_cp%/*}" ]; then
+					_str="$_cap $_cap 100 $_rtc"
+					_pad=$((30 - ${#_str}))
+					{
+						printf '%s' "$_str"
+						[ "$_pad" -gt 0 ] && dd if=/dev/zero bs=1 count="$_pad" 2>/dev/null || :
+					} > "$_cp.tmp" 2>/dev/null && mv -f "$_cp.tmp" "$_cp" 2>/dev/null || :
+					break
+				fi
+			done
+		fi
+		;;
+esac
+
+sysw /sys/class/leds/led:lcd/brightness 0
+/etc/init.d/u60-modemd stop >/dev/null 2>&1 || :
+pkill -TERM -f '[u]60-qmi-diag' >/dev/null 2>&1 || :
+/etc/init.d/u60-5g stop >/dev/null 2>&1 || :
+
+# Match Stock zte_bsp_do_action_before_shutdown_sync so battery fuel-gauge & off-mode charging work cleanly
+sysw /sys/class/power/zte_power/battery_zte/scene_record 1
+sysw /sys/class/power/zte_power/battery_zte/lcm_record 1
+sysw /sys/class/power/zte_power/battery_zte/ui_chg_policy_mode 0
+sysw /sys/class/power/zte_power/charger_zte/ctrl_suspend 0
+sysw /sys/class/power_supply/battery/charge_control_limit 0
+sysw /sys/class/qcom-battery/restrict_chg 0
+sysw /sys/class/qcom-battery/restrict_cur 1000000
+
+# Detect whether external USB/charger VBUS is attached at shutdown time:
+# On Qualcomm SDX75 + PMK8550, hardware VBUS PON immediately wakes the SoC into off-mode charging;
+# recording a one-shot sentinel ensures decide-boot.sh launches native blue off-mode charging UI.
+_vbus_on=0
+for _f in /sys/class/power/zte_power/event_charger_connected \
+          /sys/class/power/zte_power/charger_zte/present_mbb \
+          /sys/class/power_supply/usb/online; do
+	if [ "$(tr -d ' \t\r\n' < "$_f" 2>/dev/null || echo 0)" = "1" ]; then
+		_vbus_on=1
+		break
+	fi
+done
+_vnow="$(tr -d ' \t\r\n' < /sys/class/power_supply/usb/voltage_now 2>/dev/null || echo 0)"
+case "$_vnow" in ''|*[!0-9-]*) _vnow=0 ;; esac
+[ "$_vnow" -ge 4000000 ] 2>/dev/null && _vbus_on=1
+[ -e /sys/class/typec/port0/port0-partner ] && _vbus_on=1
+
+if [ "$_vbus_on" = "1" ]; then
+	echo "1" > /data/openwrt-custom/state/poweroff_charger_once 2>/dev/null || :
+else
+	rm -f /data/openwrt-custom/state/poweroff_charger_once 2>/dev/null || :
+fi
+
+sync
+if [ -e /proc/zte_poweroff ]; then
+	{ printf '1' > /proc/zte_poweroff; } 2>/dev/null || { echo 1 > /proc/zte_poweroff; } 2>/dev/null || :
+	sleep 3
+fi
+exec /bin/busybox poweroff -f "$@"

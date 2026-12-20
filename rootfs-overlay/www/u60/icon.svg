@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="2" x2="52" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF975C"/>
+      <stop offset="48%" stop-color="#FA6735"/>
+      <stop offset="100%" stop-color="#EA471B"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="28" cy="10" r="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="55%" stop-color="#FFD3B8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FA6735" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="16" y1="1" x2="48" y2="63" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FFD2BA" stop-opacity="0.34"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="16" fill="url(#shine)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="url(#rim)" stroke-width="1.5"/>
+  <path d="M21.2 19.2a15.5 15.5 0 0 0 0 21.6M42.8 19.2a15.5 15.5 0 0 1 0 21.6" stroke="#FFF" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.92"/>
+  <path d="M25.6 23.6a9.3 9.3 0 0 0 0 12.8M38.4 23.6a9.3 9.3 0 0 1 0 12.8" stroke="#FFF" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="32" cy="30" r="3.1" fill="#FFF"/>
+  <path d="M32 33.2L26.2 48.5M32 33.2L37.8 48.5M28.1 43.2h7.8" stroke="#FFF" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
