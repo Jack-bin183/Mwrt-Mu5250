@@ -252,7 +252,7 @@ ipa_q="$(/usr/sbin/u60-ipa-ctl query rmnet_ipa0 2>/dev/null || :)"
 if [ "$IP_FAM" = "12" ]; then
 	WAN_DEV="rmnet_eth0"
 	MUX_ID=2
-	[ -d /sys/module/rmnet_eth ] || insmod /proc/1/root/lib/modules/rmnet_eth.ko 2>/dev/null || :
+	[ ! -c /dev/ipa ] || [ -d /sys/module/rmnet_eth ] || insmod /proc/1/root/lib/modules/rmnet_eth.ko 2>/dev/null || :
 	if [ ! -d /sys/class/net/rmnet_eth0 ]; then
 		log "Creating rmnet_eth0 (type rmnet_eth, mux_id=2) for 5G Ethernet PDU session"
 		/usr/sbin/u60-ipa-ctl eth rmnet_ipa0 2 rmnet_eth0 || log "u60-ipa-ctl eth warning"

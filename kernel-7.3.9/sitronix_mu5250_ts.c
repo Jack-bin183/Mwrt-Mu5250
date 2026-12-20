@@ -493,7 +493,9 @@ static void sitronix_setup_platform_compat_links(struct device *i2c_dev)
 	}
 
 	if (soc_dev) {
-		usb_dev = bus_find_device_by_name(&platform_bus_type, NULL, "a600000.usb");
+		usb_dev = bus_find_device_by_name(&platform_bus_type, NULL, "a600000.dwc3");
+		if (!usb_dev)
+			usb_dev = bus_find_device_by_name(&platform_bus_type, NULL, "a600000.usb");
 		if (usb_dev) {
 			ret = sysfs_create_link(&soc_dev->kobj, &usb_dev->kobj,
 						"a600000.ssusb");
