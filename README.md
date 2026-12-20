@@ -1,30 +1,40 @@
-# Mwrt · ZTE U60 Pro (MU5250) 主线 Linux 7.3.9 纯源码固件工程
+# Mwrt · Mainline Linux 7.3.9 Pure-Source Firmware for ZTE U60 Pro (MU5250)
 
-**Mwrt** 是面向中兴 **U60 Pro (`MU5250` · 高通骁龙 X75 `SDX75` + FastConnect 7800 `WCN7850`)** 的独立主线 **Linux `7.3.9`** 与 **OpenWrt `25.12.6`** 双槽位定制固件源码工程。
+<p>
+  <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2563eb?style=for-the-badge" alt="简体中文" /></a>
+  <a href="https://mwrt.me"><img src="https://img.shields.io/badge/Official_Site-mwrt.me-fa6232?style=for-the-badge" alt="Official Website" /></a>
+  <a href="https://mwrt.me/demo.php"><img src="https://img.shields.io/badge/Live_Demo-WebUI_Preview-16a34a?style=for-the-badge" alt="Live Demo" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-64748b?style=for-the-badge" alt="License" /></a>
+</p>
+
+**Mwrt** is an independent **Mainline Linux `7.3.9`** + **OpenWrt `25.12.6`** dual-slot firmware source project for the **ZTE U60 Pro (`MU5250` · Qualcomm Snapdragon X75 `SDX75` + FastConnect 7800 `WCN7850`)**.
+
+- **Official Website**: https://mwrt.me
+- **Interactive Live WebUI Demo**: https://mwrt.me/demo.php
 
 > [!IMPORTANT]
-> **纯源码分发说明**：本仓库**仅提供纯源码工程，不包含任何预编译二进制程序、固件镜像或在线一键直刷链接**。使用前必须先在 Linux 编译环境中提取您本人设备的原厂无线校准文件并**自行完成全量编译**，生成本地刷机包后再在中兴原厂系统中刷入。
+> **Source-Only Distribution**: This repository distributes **pure source code only** — it does **not** include prebuilt binaries, firmware images, or online one-click flash links. You must extract the factory wireless calibration files from your own device, compile the firmware and dual-slot installer locally from source, and then flash your self-compiled bundle from **Stock ZTE OS**.
 
 ---
 
-## 核心特性
+## Key Highlights
 
-- **主线 Linux `7.3.9` + OpenWrt `25.12.6`**：完整适配 `SDX75` 设备树、PCIe Gen3、MPSS 远端处理器、Type-C USB 3.1 双角色（`CDC-NCM` 网卡 / 外接网卡 / 18W 反向快充）、`s2idle` 离电深度睡眠与基带温控策略。
-- **IPAv6.0 + Wi-Fi 7 WDI3 硬件零拷贝加速**：打通主线 `ipa` DDR 硬件 NAT、802.3 头插入与 `ath12k` WDI3 独立硬件环形队列，支持 IPv4 NAT 与 IPv6 路由双栈硬件流表卸载，以及 2.4G / 5G / **6 GHz `320 MHz` (`EHT320`)** 热点并发。
-- **5G 基带深度协同与全栈语音**：原生 `AF_QIPCRTR` 双栈驻网、载波聚合与邻区实时信令解码、锁频/锁小区、双卡槽 IMEI 读取、5G VoNR / VoLTE 高清通话（网页直拨与标准 SIP 分机）及内置 `lpac` eSIM 写卡管理。
-- **`mwrt.me` 默认本机域名与双端控制台**：局域网 DNS 默认将 **`mwrt.me`** 解析至路由器本机 LAN IP（默认 `192.168.0.1`，修改网段后自动同步），内置桌面端轻拟物玻璃主题与 `/u60/` 移动端自适应控制台。
-- **A/B 双槽位共存与原厂长按电源键切换**：
-  - **A 槽 (`_a`)**：100% 保留中兴原厂系统，在原厂系统**长按机身电源键**即可在弹出菜单中点击 **「切换至 Mwrt 系统」** 重启进入 B 槽。
-  - **B 槽 (`_b`)**：运行 **Mwrt `7.3.9`**，在 Mwrt 小屏**长按机身电源键**点击 **「原厂系统」** 即可一键切回 A 槽原厂系统，双系统自动同步真实库仑计电量（`/cache/battery_percent`）。
-- **内核引导前物理 Reset (`GPIO 93`) 直入 Fastboot 防砖**：
-  - A 槽与 B 槽引导镜像均内置**裸机级内核入口前 `TLMM GPIO 93` 复位键监听**。无论系统配置如何，只要在开机或重启瞬间用取卡针按住机身 **Reset 复位孔** 约 0.5–1 秒，即可在 Linux 内核初始化之前直接写入 PMK8550 SDAM 引导标志并进入 **Fastboot 模式**。
-  - B 槽同时配备 **EL2 Gunyah 60 秒硬件看门狗**、**90 秒用户态自检守护**与 `ramoops` 黑匣子日志。
+- **Mainline Linux `7.3.9` + OpenWrt `25.12.6`**: Custom `SDX75` device tree (`sdx75-zte-mu5250.dts`), PCIe Gen3, MPSS remoteproc, Type-C USB 3.1 dual-role (`CDC-NCM` LAN / USB host tethering / **18W OTG reverse fast charging**), unplugged `s2idle` deep sleep, and QMI baseband thermal throttling.
+- **IPAv6.0 + Wi-Fi 7 WDI3 Hardware Offload**: Native mainline `ipa` DDR hardware NAT, 802.3 header insertion, and `ath12k` WDI3 hardware rings with dual-stack IPv4 NAT + IPv6 `nf_flowtable` offload, plus concurrent 2.4G / 5G / **6 GHz `320 MHz` (`EHT320`)** AP support.
+- **Deep 5G Baseband Integration & Full-Stack Voice**: Native `AF_QIPCRTR` dual-stack data session management, real-time NR/LTE carrier aggregation & 3GPP RRC/NAS signaling decoder, band/PCI cell locking, dual-SIM IMEI readout, **16 kHz EVS-WB 5G VoNR / VoLTE** calls (browser WebAudio dialer + standard SIP extension), and built-in `lpac` eUICC profile management.
+- **`mwrt.me` Default Local Gateway Domain & Dual WebUI**: Built-in LAN DNS resolves **`mwrt.me`** directly to the router's own LAN IP (`192.168.0.1` by default, automatically tracking LAN subnet changes), paired with a frosted-glass desktop LuCI theme and `/u60/` touch-first mobile console.
+- **Non-Destructive A/B Dual-Slot Coexistence & Power-Button OS Switching**:
+  - **Slot A (`_a`)**: Preserves 100% of **Stock ZTE OS**. Long-pressing the physical Power button inside Stock OS pops up a native **"切换至 Mwrt 系统" (Switch to Mwrt)** button on the touchscreen.
+  - **Slot B (`_b`)**: Runs **Mwrt `7.3.9`**. Long-pressing the physical Power button on the Mwrt touchscreen lets you tap **"原厂系统" (Stock OS)** to reboot cleanly back into Slot A, with real coulomb-counter battery percentage synchronized across both OSes (`/cache/battery_percent`).
+- **Pre-Kernel Physical Reset (`GPIO 93`) Fastboot Anti-Brick**:
+  - Both Slot A and Slot B boot images embed a bare-metal pre-kernel `TLMM GPIO 93` check before Linux starts. Holding the physical **Reset pinhole (`GPIO 93`)** for ~0.5–1s during power-on or reboot writes the PMK8550 SDAM bootloader flag and jumps straight into **Fastboot mode**.
+  - Slot B is additionally protected by an **EL2 Gunyah 60-second hardware watchdog**, a **90-second userspace health supervisor**, and `ramoops` crash logs.
 
 ---
 
-## 第一步：从源码自行编译固件与安装器
+## Step 1: Compile Firmware & Dual-Slot Installer from Source
 
-### 1. 准备编译环境（推荐 Ubuntu 22.04 / 24.04 `x86_64` 或 `aarch64`，预留 ≥ 60 GB 磁盘空间）
+### 1. Prepare Build Host (Ubuntu 22.04 / 24.04 `x86_64` or `aarch64`, ≥ 60 GB free disk space)
 
 ```bash
 sudo apt update
@@ -33,22 +43,22 @@ sudo apt install -y build-essential clang lld llvm flex bison gawk gettext \
   python3-setuptools libncurses-dev libssl-dev zlib1g-dev swig golang-go
 ```
 
-克隆本源码仓库：
+Clone the repository:
 
 ```bash
 git clone https://github.com/Jack-bin183/Mwrt-Mu5250.git
 cd Mwrt-Mu5250
 ```
 
-### 2. 从您自己的 U60 Pro 原厂系统提取无线校准与固件
+### 2. Extract Factory Wireless Calibration & Firmware from Your U60 Pro
 
-本仓库不包含高通/中兴专有无线固件二进制。连接运行中兴原厂系统且已开启 root SSH 的 U60 Pro（默认 `192.168.0.1`），执行提取脚本自动导出 `WCN7850` 固件并生成 `board-2.bin`：
+Proprietary Qualcomm/ZTE wireless blobs are not distributed in this repository. Connect your U60 Pro running **Stock ZTE OS** with root SSH enabled (default `192.168.0.1`) and run:
 
 ```bash
 ./scripts/extract-stock-firmware.sh root@192.168.0.1
 ```
 
-> 若原厂系统仅开启了网页端 WebSSH，可先在 WebSSH 终端打包：
+> If you only have browser **WebSSH** access on Stock ZTE OS, pack the files on the device first:
 > ```sh
 > tar -czf /tmp/u60-fw.tar.gz -C / \
 >   firmware/image/kiwi/amss20.bin \
@@ -57,102 +67,104 @@ cd Mwrt-Mu5250
 >   firmware/image/kiwi/regdb.bin \
 >   lib/firmware/regulatory.db
 > ```
-> 将 `/tmp/u60-fw.tar.gz` 拷贝至编译机后执行 `./scripts/extract-stock-firmware.sh --from-archive /path/to/u60-fw.tar.gz`。
+> Copy `/tmp/u60-fw.tar.gz` to your build host and import it via:
+> ```bash
+> ./scripts/extract-stock-firmware.sh --from-archive /path/to/u60-fw.tar.gz
+> ```
 
-### 3. 执行全自动纯源码构建
+### 3. Run the End-to-End Pure-Source Build
 
 ```bash
 ./scripts/build-from-source.sh
 ```
 
-脚本将依次从源码自动完成：
-1. 拉取并编译 **OpenWrt `v25.12.6`** 基础根文件系统、交叉编译工具链与 `procd` 补丁；
-2. 交叉编译静态 `FreeType 2.13.3`、全部 U60 Pro C 守护进程、Slot A Fastboot 防砖补丁工具以及 60 FPS 原生小屏程序；
-3. 交叉编译静态 `qrtr` / `rmtfs` 守护进程并打包 `pycrate` 信令解码运行时；
-4. 下载主线 **Linux `7.3.9`** 源码，打入 `kernel-7.3.9/patches/linux-7.3.9-u60pro-core.patch` 及全部板级驱动/设备树，编译并完成 `AVB_LE` 签名生成 `kernel-7.3.9/mwrt-7.3.9-boot.img`；
-5. 在本地生成面向原厂系统的双槽刷机产物：
+This script automatically builds everything from source:
+1. Clones and builds **OpenWrt `v25.12.6`** (`aarch64_generic` musl toolchain, base rootfs, and subreaper `procd`);
+2. Cross-compiles static `FreeType 2.13.3`, all custom C daemons, the Slot A Fastboot anti-brick patcher, and the 60 FPS DRM/KMS touchscreen UI;
+3. Cross-compiles static `qrtr` / `rmtfs` daemons and packages the `pycrate` 3GPP signaling runtime;
+4. Downloads mainline **Linux `7.3.9`** from `kernel.org`, applies `kernel-7.3.9/patches/linux-7.3.9-u60pro-core.patch` plus all U60 Pro board drivers/DTS, compiles `Image` + `sdx75-zte-mu5250.dtb`, and signs `kernel-7.3.9/mwrt-7.3.9-boot.img` (`AVB_LE`);
+5. Outputs your self-compiled Stock-OS dual-slot installer bundle into `release/`:
    - `release/u60-install.sh`
    - `release/mwrt-u60pro-7.3.9-installer.tar.gz`
    - `release/mwrt-u60pro-7.3.9-installer.tar.gz.sha256`
 
 ---
 
-## 第二步：在中兴原厂系统中刷入自编译固件
+## Step 2: Flash Your Self-Compiled Bundle from Stock ZTE OS
 
-> **刷机前提**：设备处于中兴 U60 Pro (`MU5250`) 原厂系统，已获取原厂 root SSH / WebSSH 终端权限，建议电量保持在 30% 以上。
+> **Prerequisites**: Device booted into **Stock ZTE OS** on ZTE U60 Pro (`MU5250`), root SSH or WebSSH enabled, and battery ≥ 30%.
 
-### 方式 A：上传自编译安装包离线刷入（推荐）
+### Option A: Offline Local Package Flash (Recommended)
 
-1. 在编译机将刚编译生成的两个文件传入原厂系统的 `/tmp/` 目录：
+1. Upload your locally compiled installer script and archive to `/tmp/` on Stock ZTE OS:
    ```bash
    scp release/u60-install.sh release/mwrt-u60pro-7.3.9-installer.tar.gz root@192.168.0.1:/tmp/
    ```
-2. 进入原厂系统 **SSH / WebSSH (`root`)** 终端执行刷机：
+2. Run the installer in the Stock ZTE OS **SSH / WebSSH (`root`)** shell:
    ```sh
    sh /tmp/u60-install.sh --file /tmp/mwrt-u60pro-7.3.9-installer.tar.gz
    ```
 
-### 方式 B：局域网编译机 HTTP 直传刷入
+### Option B: Local LAN Build-Host HTTP Flash
 
-1. 在编译机的 `release/` 目录启动临时局域网 HTTP 服务（假设编译机局域网 IP 为 `192.168.0.2`）：
+1. Serve `release/` over HTTP on your build host (assuming build host LAN IP is `192.168.0.2`):
    ```bash
    python3 -m http.server 8000 --directory release
    ```
-2. 在原厂系统 **SSH / WebSSH (`root`)** 终端执行：
+2. Run on Stock ZTE OS **SSH / WebSSH (`root`)**:
    ```sh
    wget -qO- http://192.168.0.2:8000/u60-install.sh | sh -s -- --base-url http://192.168.0.2:8000
    ```
 
-刷机脚本会自动完成以下全部工作：
-- 备份原始 `boot_a` / `boot_b` 镜像至 `/data/openwrt-custom/state/`；
-- 为 **A 槽原厂 `boot_a`** 无损注入内核引导前 `GPIO 93` Fastboot 防砖头并完成重签名与物理回读校验；
-- 将自编译签名的 **`mwrt-7.3.9-boot.img`** 写入 **B 槽 `boot_b`** 并完成全字节 SHA-256 物理回读校验；
-- 自动继承原厂系统的 Wi-Fi 名称、密码与网段配置，并为原厂系统安装**长按电源键切换菜单**；
-- 将活动槽位切换至 B 槽并自动重启进入 **Mwrt `7.3.9`**。
+The installer automatically:
+- Backs up original `boot_a` and `boot_b` partitions into `/data/openwrt-custom/state/`;
+- Injects and re-signs the pre-kernel `GPIO 93` Fastboot anti-brick header into **Slot A (`boot_a`)** with full SHA-256 readback verification;
+- Flashes your signed **`mwrt-7.3.9-boot.img`** into **Slot B (`boot_b`)** with full SHA-256 readback verification;
+- Migrates your Stock Wi-Fi SSID/password & LAN subnet settings, installs the Stock long-press Power menu switcher, sets Slot B active, and reboots into **Mwrt `7.3.9`**.
 
 ---
 
-## 登录、双系统互切与防砖说明
+## Access, Dual-OS Switching & Anti-Brick Recovery
 
-| 入口 | 默认地址 | 说明 |
+| Entry | Default URL / Command | Notes |
 | :--- | :--- | :--- |
-| **桌面管理后台** | `http://mwrt.me` 或 `http://192.168.0.1` | 账号 `root`，密码为刷机时设置的密码（默认 `admin`） |
-| **移动触屏后台** | `http://mwrt.me/u60/` | 针对手机浏览器与全屏操作优化 |
-| **网页高清电话** | `https://mwrt.me/cgi-bin/luci/admin/modem/voice` | WebAudio / VoNR 浏览器语音通话（需 HTTPS 授权麦克风） |
-| **SSH 终端** | `ssh root@mwrt.me` | 端口 `22`，与网页后台共用密码 |
+| **Desktop WebUI** | `http://mwrt.me` or `http://192.168.0.1` | User `root`, password set during install (`admin` by default) |
+| **Mobile Touch WebUI** | `http://mwrt.me/u60/` | Optimized for phone browsers & full-screen home-screen apps |
+| **Web VoNR Phone** | `https://mwrt.me/cgi-bin/luci/admin/modem/voice` | Browser 5G VoNR / VoLTE calling (HTTPS required for mic access) |
+| **SSH Terminal** | `ssh root@mwrt.me` | Port `22`, shares the same password as WebUI |
 
-### 双系统切换与救砖
+### Dual-Slot Switching & Recovery
 
-1. **长按电源键互切双系统**：
-   - 在 **Mwrt (B 槽)** 下：长按机身电源键 1.5 秒 → 点击屏幕上的 **「原厂系统」** → 自动重启回到 A 槽中兴原厂系统。
-   - 在 **中兴原厂系统 (A 槽)** 下：长按机身电源键 1.5 秒 → 点击关机菜单下方的 **「切换至 Mwrt 系统」** → 显示切换提示并重启进入 B 槽 Mwrt。
-   - 终端命令切换：`u60-bootctl stock && reboot`（回 A 槽原厂）或 `u60-bootctl mwrt && reboot`（去 B 槽 Mwrt）。
-2. **物理 Reset 键强制进入 Fastboot（硬件级防砖）**：
-   - 在关机插线开机或重启黑屏瞬间，用取卡针**按住机身 Reset 复位孔 (`GPIO 93`)** 不放约 1 秒，设备将在内核引导前直接进入高通 `Fastboot` 模式（`fastboot devices` 可见）。
-   - 在 Fastboot 下执行 `fastboot set_active a && fastboot reboot` 即可切回 A 槽原厂系统，或执行 `fastboot boot` 纯内存调试新内核。
-3. **无损卸载并还原纯净原厂单系统**：
+1. **Long-Press Power Button to Switch OS**:
+   - In **Mwrt (Slot B)**: Hold the Power button for 1.5s → tap **"原厂系统" (Stock OS)** on the LCD to reboot into Slot A Stock ZTE OS.
+   - In **Stock ZTE OS (Slot A)**: Hold the Power button for 1.5s → tap **"切换至 Mwrt 系统" (Switch to Mwrt)** below the power menu to reboot into Slot B Mwrt.
+   - CLI equivalent: `u60-bootctl stock && reboot` (to Slot A) or `u60-bootctl mwrt && reboot` (to Slot B).
+2. **Physical Reset Pinhole -> Fastboot (Hardware Anti-Brick)**:
+   - Hold the physical **Reset pinhole (`GPIO 93`)** with a SIM ejector pin for ~1s while powering on or rebooting to enter Qualcomm `Fastboot` mode before kernel boot.
+   - Run `fastboot set_active a && fastboot reboot` to return immediately to Slot A Stock ZTE OS, or `fastboot boot` to test custom kernels in RAM.
+3. **Lossless Uninstall Back to Pure Single-Slot Stock OS**:
    ```sh
    sh /tmp/u60-install.sh --uninstall
    ```
 
 ---
 
-## 工程目录结构
+## Repository Structure
 
 ```text
-├── kernel-7.3.9/          # 主线 Linux 7.3.9 核心补丁、DTS 设备树、IPA/WDI3/屏幕/电源/音频驱动与签名打包脚本
-├── boot-dual-slot/        # A/B 双槽引导控制器 (u60-bootctl)、原厂系统钩子与原厂刷机脚本模板
-├── rootfs-overlay/        # Mwrt 25.12.6 文件系统覆盖层、LuCI 玻璃主题、mwrt.me 本机解析与管理视图
-├── native-screen/         # 320x480 60 FPS DRM/KMS 原生触控小屏 UI、开机动画与原厂长按电源菜单插件
-├── src/                   # QMI 驻网、DIAG/QSH 信令、VoNR/SIP 语音、eSIM 及 Slot A 防砖注入 C 源码
-├── configs/               # OpenWrt 25.12.6 编译配置
-├── patches/               # OpenWrt procd 命名空间与 lpac eUICC 补丁
-├── scripts/               # 原厂固件提取、全量纯源码交叉编译与原厂刷机包打包脚本
-└── tests/                 # 自动化回归测试套件
+├── kernel-7.3.9/          # Mainline Linux 7.3.9 core patch, DTS, IPA/WDI3/display/power/audio drivers & AVB_LE signer
+├── boot-dual-slot/        # A/B slot controller (u60-bootctl), Stock OS hooks & dual-slot installer template
+├── rootfs-overlay/        # Mwrt 25.12.6 rootfs overlay, frosted-glass LuCI theme, mwrt.me DNS & management views
+├── native-screen/         # 320x480 60 FPS DRM/KMS touchscreen UI, bootsplash & Stock OS power-menu hook
+├── src/                   # QMI WWAN, DIAG/QSH signaling, VoNR/SIP voice, eUICC LPA & Slot A Fastboot patcher in C
+├── configs/               # OpenWrt 25.12.6 build configurations
+├── patches/               # OpenWrt procd subreaper & lpac eUICC patches
+├── scripts/               # Factory firmware extractor, full source build script & installer packager
+└── tests/                 # Automated regression test suite
 ```
 
 ---
 
-## 开源许可
+## License
 
-本工程遵循 **[GPL-3.0-or-later](./LICENSE)** 开源许可证发布。
+Released under the **[GPL-3.0-or-later](./LICENSE)** license.
