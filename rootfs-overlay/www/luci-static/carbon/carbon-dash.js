@@ -1911,9 +1911,20 @@
 					]);
 					const backdrop = h('div', { class: 'mwrt-modal-backdrop' }, [dialog]);
 					document.body.appendChild(backdrop);
+					document.body.classList.add('mwrt-modal-open');
+					backdrop.addEventListener('touchmove', (ev) => {
+						const scroller = ev.target && ev.target.closest ? ev.target.closest('.mwrt-dialog-body') : null;
+						if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) {
+							if (ev.cancelable) ev.preventDefault();
+						}
+					}, { passive: false });
 					const close = () => {
 						backdrop.classList.remove('is-open');
-						setTimeout(() => backdrop.remove(), 180);
+						setTimeout(() => {
+							backdrop.remove();
+							if (!document.querySelector('.mwrt-modal-backdrop.is-open'))
+								document.body.classList.remove('mwrt-modal-open');
+						}, 180);
 					};
 					closeBtn.addEventListener('click', close);
 					backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) close(); });
