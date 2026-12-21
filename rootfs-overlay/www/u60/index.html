@@ -18,6 +18,17 @@
   <script>
     (function () {
       var root = document.documentElement;
+      var q = window.location.search || '';
+      if (/(?:^\?|&)ui=mobile(?:&|$)/.test(q) || /(?:^\?|&)mobile=1(?:&|$)/.test(q)) {
+        try { localStorage.setItem('mwrt.ui_target', 'mobile'); } catch (e) {}
+        if (window.history && window.history.replaceState) {
+          var cleanQ = q.replace(/^\?(?:ui=mobile|mobile=1)(?:&|$)/, '?').replace(/&(?:ui=mobile|mobile=1)/g, '');
+          if (cleanQ === '?') cleanQ = '';
+          window.history.replaceState(null, '', window.location.pathname + cleanQ + (window.location.hash || ''));
+        }
+      } else if (/(?:^\?|&)ui=auto(?:&|$)/.test(q)) {
+        try { localStorage.removeItem('mwrt.ui_target'); } catch (e) {}
+      }
       var META_COLORS = { dawn: '#f4ece8', silver: '#eef2f7', night: '#0b0e17' };
 
       function applyMwrtAppearance(pref, save) {
@@ -178,7 +189,7 @@
             <input type="checkbox" id="login-remember">
             <span>记住登录状态</span>
           </label>
-          <a class="login-desk-link" href="/cgi-bin/luci/">桌面版后台 ›</a>
+          <a class="login-desk-link" href="/cgi-bin/luci/?ui=desktop">桌面版后台 ›</a>
         </div>
         <button type="submit" class="btn-primary full">登录</button>
       </form>

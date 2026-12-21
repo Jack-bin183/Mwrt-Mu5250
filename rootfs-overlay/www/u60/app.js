@@ -4667,7 +4667,7 @@
       <section class="card">
         <div class="row-between" style="margin-bottom:10px;">
           <h3 class="sec-title" style="margin:0;">机身触控屏设置 (320×480)</h3>
-          <a href="/cgi-bin/luci/admin/modem/screen" style="font-size:12px;color:var(--accent);font-weight:600;text-decoration:none;">主题制作工作台 ›</a>
+          <a href="/cgi-bin/luci/admin/modem/screen?ui=desktop" style="font-size:12px;color:var(--accent);font-weight:600;text-decoration:none;">主题制作工作台 ›</a>
         </div>
         <div class="row-between" style="margin-bottom:12px;">
           <span>机身小屏幕主题</span>
@@ -4739,8 +4739,8 @@
           可用内存：<b>${sys.mem_avail_mb ?? '--'} MB</b> / ${sys.mem_total_mb ?? '--'} MB
         </div>
         <div class="grid-2" style="margin-top:12px;">
-          <a href="/cgi-bin/luci/admin/services/speedtest" class="btn-soft" style="text-decoration:none;">服务 · 网络测速</a>
-          <a href="/cgi-bin/luci/" class="btn-soft" style="text-decoration:none;">打开桌面版后台</a>
+          <a href="/cgi-bin/luci/admin/services/speedtest?ui=desktop" class="btn-soft" style="text-decoration:none;">服务 · 网络测速</a>
+          <a href="/cgi-bin/luci/?ui=desktop" class="btn-soft" style="text-decoration:none;">打开桌面版后台</a>
         </div>
         <div class="grid-2" style="margin-top:9px;">
           <button class="btn-soft" id="sys-logout-btn">退出当前登录</button>

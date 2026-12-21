@@ -48,6 +48,17 @@
 	<script>
 		(function() {
 			var root = document.documentElement;
+			var q = window.location.search || '';
+			if (/(?:^\?|&)ui=desktop(?:&|$)/.test(q) || /(?:^\?|&)desktop=1(?:&|$)/.test(q)) {
+				try { localStorage.setItem('mwrt.ui_target', 'desktop'); } catch (e) {}
+				if (window.history && window.history.replaceState) {
+					var cleanQ = q.replace(/^\?(?:ui=desktop|desktop=1)(?:&|$)/, '?').replace(/&(?:ui=desktop|desktop=1)/g, '');
+					if (cleanQ === '?') cleanQ = '';
+					window.history.replaceState(null, '', window.location.pathname + cleanQ + (window.location.hash || ''));
+				}
+			} else if (/(?:^\?|&)ui=auto(?:&|$)/.test(q)) {
+				try { localStorage.removeItem('mwrt.ui_target'); } catch (e) {}
+			}
 			var pref = 'dawn';
 			try {
 				var saved = localStorage.getItem('mwrt.appearance');
@@ -155,7 +166,8 @@
 					</svg>
 					<span>GitHub</span>
 				</a>
-				<a class="mwrt-foot-link" href="https://mwrt.me" target="_blank" rel="noopener noreferrer" title="https://mwrt.me">mwrt 官网</a>
+				<a class="mwrt-foot-link" href="/u60/?ui=mobile" title="打开移动端触控面板 (/u60/)">移动版</a>
+				<a class="mwrt-foot-link" href="https://mwrt.me" target="_blank" rel="noopener noreferrer" title="https://mwrt.me">官网</a>
 				<a class="mwrt-foot-link mwrt-foot-logout" href="{{ dispatcher.build_url('admin/logout') }}">退出</a>
 			</div>
 		</aside>
