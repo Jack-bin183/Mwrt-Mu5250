@@ -1,6 +1,6 @@
 {#
   mwrt — Apple Light-Skeuomorphic Frosted Glass Theme for OpenWrt LuCI
-  Designed for ZTE U60 Pro (MU5250 · SDX75 · Wi-Fi 7)
+  Designed for U60 Pro (MU5250 · SDX75 · Wi-Fi 7)
   https://mwrt.me · https://github.com/Jack-bin183/Mwrt-Mu5250
 -#}
 {%
@@ -22,7 +22,7 @@
 	const init_title = is_overview ? '概览' : striptags(raw_title);
 	const init_sub = is_overview
 		? '设备状态、资源使用与网络连接'
-		: ('ZTE U60 Pro · ' + join(' / ', page_path));
+		: ('U60 Pro · ' + join(' / ', page_path));
 
 	const css_stat = stat('/www/luci-static/mwrt/css/cascade.css');
 	const css_ver = css_stat
@@ -96,7 +96,7 @@
 		<!-- Left Floating Frosted-Glass Sidebar -->
 		<aside class="mwrt-sidebar main-left" id="mainmenu" aria-label="主导航">
 			<div class="mwrt-brand-row">
-				<a class="mwrt-brand-link" href="{{ dispatcher.build_url('admin/status/overview') }}" title="mwrt · ZTE U60 Pro">
+				<a class="mwrt-brand-link" href="{{ dispatcher.build_url('admin/status/overview') }}" title="mwrt · U60 Pro">
 					<span class="mwrt-squircle-logo" aria-hidden="true">
 						<svg viewBox="0 0 64 64" fill="none">
 							<defs>

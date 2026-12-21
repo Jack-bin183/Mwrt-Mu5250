@@ -1,4 +1,4 @@
-# Mwrt · Mainline Linux 7.3.9 Pure-Source Firmware for ZTE U60 Pro (MU5250)
+# Mwrt · Mainline Linux 7.3.9 Pure-Source Firmware for U60 Pro (MU5250)
 
 <p>
   <a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2563eb?style=for-the-badge" alt="简体中文" /></a>
@@ -7,13 +7,13 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-64748b?style=for-the-badge" alt="License" /></a>
 </p>
 
-**Mwrt** is an independent **Mainline Linux `7.3.9`** + **OpenWrt `25.12.6`** dual-slot firmware source project for the **ZTE U60 Pro (`MU5250` · Qualcomm Snapdragon X75 `SDX75` + FastConnect 7800 `WCN7850`)**.
+**Mwrt** is an independent **Mainline Linux `7.3.9`** + **OpenWrt `25.12.6`** dual-slot firmware source project for the **U60 Pro (`MU5250` · Qualcomm Snapdragon X75 `SDX75` + FastConnect 7800 `WCN7850`)**.
 
 - **Official Website**: https://mwrt.me
 - **Interactive Live WebUI Demo**: https://mwrt.me/demo.php
 
 > [!IMPORTANT]
-> **Source-Only Distribution**: This repository distributes **pure source code only** — it does **not** include prebuilt binaries, firmware images, or online one-click flash links. You must extract the factory wireless calibration files from your own device, compile the firmware and dual-slot installer locally from source, and then flash your self-compiled bundle from **Stock ZTE OS**.
+> **Source-Only Distribution**: This repository distributes **pure source code only** — it does **not** include prebuilt binaries, firmware images, or online one-click flash links. You must extract the factory wireless calibration files from your own device, compile the firmware and dual-slot installer locally from source, and then flash your self-compiled bundle from **Stock OS**.
 
 ---
 
@@ -56,7 +56,7 @@
 - **Deep 5G Baseband Integration & Full-Stack Voice**: Native `AF_QIPCRTR` dual-stack data session management, real-time NR/LTE carrier aggregation & 3GPP RRC/NAS signaling decoder, band/PCI cell locking, dual-SIM IMEI readout, **16 kHz EVS-WB 5G VoNR / VoLTE** calls (browser WebAudio dialer + standard SIP extension), and built-in `lpac` eUICC profile management.
 - **`mwrt.me` Default Local Gateway Domain & Dual WebUI**: Built-in LAN DNS resolves **`mwrt.me`** directly to the router's own LAN IP (`192.168.0.1` by default, automatically tracking LAN subnet changes), paired with a frosted-glass desktop LuCI theme and `/u60/` touch-first mobile console.
 - **Non-Destructive A/B Dual-Slot Coexistence & Power-Button OS Switching**:
-  - **Slot A (`_a`)**: Preserves 100% of **Stock ZTE OS**. Long-pressing the physical Power button inside Stock OS pops up a native **"切换至 Mwrt 系统" (Switch to Mwrt)** button on the touchscreen.
+  - **Slot A (`_a`)**: Preserves 100% of **Stock OS**. Long-pressing the physical Power button inside Stock OS pops up a native **"切换至 Mwrt 系统" (Switch to Mwrt)** button on the touchscreen.
   - **Slot B (`_b`)**: Runs **Mwrt `7.3.9`**. Long-pressing the physical Power button on the Mwrt touchscreen lets you tap **"原厂系统" (Stock OS)** to reboot cleanly back into Slot A, with real coulomb-counter battery percentage synchronized across both OSes (`/cache/battery_percent`).
 - **Pre-Kernel Physical Reset (`GPIO 93`) Fastboot Anti-Brick**:
   - Both Slot A and Slot B boot images embed a bare-metal pre-kernel `TLMM GPIO 93` check before Linux starts. Holding the physical **Reset pinhole (`GPIO 93`)** for ~0.5–1s during power-on or reboot writes the PMK8550 SDAM bootloader flag and jumps straight into **Fastboot mode**.
@@ -84,13 +84,13 @@ cd Mwrt-Mu5250
 
 ### 2. Extract Factory Wireless Calibration & Firmware from Your U60 Pro
 
-Proprietary Qualcomm/ZTE wireless blobs are not distributed in this repository. Connect your U60 Pro running **Stock ZTE OS** (compatible across Stock firmware versions such as `B27` / `B28` / `B31`, verifying the QCA 16-bit XOR checksum on `regdb.bin`) with root SSH enabled (default `192.168.0.1`) and run:
+Proprietary proprietary wireless blobs are not distributed in this repository. Connect your U60 Pro running **Stock OS** (compatible across Stock firmware versions such as `B27` / `B28` / `B31`, verifying the QCA 16-bit XOR checksum on `regdb.bin`) with root SSH enabled (default `192.168.0.1`) and run:
 
 ```bash
 ./scripts/extract-stock-firmware.sh root@192.168.0.1
 ```
 
-> If you only have browser **WebSSH** access on Stock ZTE OS, pack the files on the device first:
+> If you only have browser **WebSSH** access on Stock OS, pack the files on the device first:
 > ```sh
 > tar -czf /tmp/u60-fw.tar.gz -C / \
 >   firmware/image/kiwi/amss20.bin \
@@ -122,17 +122,17 @@ This script automatically builds everything from source:
 
 ---
 
-## Step 2: Flash Your Self-Compiled Bundle from Stock ZTE OS
+## Step 2: Flash Your Self-Compiled Bundle from Stock OS
 
-> **Prerequisites**: Device booted into **Stock ZTE OS** on ZTE U60 Pro (`MU5250`), root SSH or WebSSH enabled, and battery ≥ 30%.
+> **Prerequisites**: Device booted into **Stock OS** on U60 Pro (`MU5250`), root SSH or WebSSH enabled, and battery ≥ 30%.
 
 ### Option A: Offline Local Package Flash (Recommended)
 
-1. Upload your locally compiled installer script and archive to `/tmp/` on Stock ZTE OS:
+1. Upload your locally compiled installer script and archive to `/tmp/` on Stock OS:
    ```bash
    scp release/u60-install.sh release/mwrt-u60pro-7.3.9-installer.tar.gz root@192.168.0.1:/tmp/
    ```
-2. Run the installer in the Stock ZTE OS **SSH / WebSSH (`root`)** shell:
+2. Run the installer in the Stock OS **SSH / WebSSH (`root`)** shell:
    ```sh
    sh /tmp/u60-install.sh --file /tmp/mwrt-u60pro-7.3.9-installer.tar.gz
    ```
@@ -143,7 +143,7 @@ This script automatically builds everything from source:
    ```bash
    python3 -m http.server 8000 --directory release
    ```
-2. Run on Stock ZTE OS **SSH / WebSSH (`root`)**:
+2. Run on Stock OS **SSH / WebSSH (`root`)**:
    ```sh
    wget -qO- http://192.168.0.2:8000/u60-install.sh | sh -s -- --base-url http://192.168.0.2:8000
    ```
@@ -169,7 +169,7 @@ The installer automatically:
 
 #### 1. Partition Mapping & Automatic On-Device Backups
 
-Mwrt never modifies `system_a` (`/dev/mmcblk0p59`), `system_b` (`/dev/mmcblk0p60`), `modem_a`/`modem_b`, or RF calibration partitions. Pay special attention to the GPT / Fastboot partition names on ZTE U60 Pro (`MU5250`):
+Mwrt never modifies `system_a` (`/dev/mmcblk0p59`), `system_b` (`/dev/mmcblk0p60`), `modem_a`/`modem_b`, or RF calibration partitions. Pay special attention to the GPT / Fastboot partition names on U60 Pro (`MU5250`):
 
 | Role | Block Device (Host / Stock) | Block Device (Inside Mwrt) | Fastboot Partition Name | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -181,25 +181,25 @@ During initial installation, `u60-install.sh` automatically saves verified gzip 
 - **Slot A original factory boot**: `/data/openwrt-custom/state/stock-boot-a-orig.img.gz` *(or `stock-boot-a.img.gz` if 5.15 `.ko` module unlock was used previously)*
 - **Slot B original factory boot**: `/data/openwrt-custom/state/stock-boot-b-orig.img.gz`
 
-> **Recommended Offline PC Backup**: Since ZTE does not publish full factory flash packages, we recommend copying `stock-boot-a-orig.img.gz` (or dumping `dd if=/dev/mmcblk0p42 bs=1048576 count=70 > stock_boot_a.img`) to your computer, and optionally backing up `recoveryinfo` (`mmcblk0p46`), `system_a` (`mmcblk0p59`), `zteoverlay` (`mmcblk0p64`), and your unit's unique RF calibration partitions (`fsg`, `modemst1`, `modemst2`, `persist` — **never cross-flash RF partitions across different devices**).
+> **Recommended Offline PC Backup**: Since the vendor does not publish full factory flash packages, we recommend copying `stock-boot-a-orig.img.gz` (or dumping `dd if=/dev/mmcblk0p42 bs=1048576 count=70 > stock_boot_a.img`) to your computer, and optionally backing up `recoveryinfo` (`mmcblk0p46`), `system_a` (`mmcblk0p59`), `zteoverlay` (`mmcblk0p64`), and your unit's unique RF calibration partitions (`fsg`, `modemst1`, `modemst2`, `persist` — **never cross-flash RF partitions across different devices**).
 
-#### 2. Switching Between Mwrt (Slot B) and Stock ZTE OS (Slot A)
+#### 2. Switching Between Mwrt (Slot B) and Stock OS (Slot A)
 
 - **Touchscreen Power Menu**:
-  - In **Mwrt (Slot B)**: Hold the Power button for 1.5s → tap **"原厂系统" (Stock OS)** to reboot into Slot A Stock ZTE OS.
-  - In **Stock ZTE OS (Slot A)**: Hold the Power button for 1.5s → tap **"切换至 Mwrt 系统" (Switch to Mwrt)** below the power menu to reboot into Slot B Mwrt.
+  - In **Mwrt (Slot B)**: Hold the Power button for 1.5s → tap **"原厂系统" (Stock OS)** to reboot into Slot A Stock OS.
+  - In **Stock OS (Slot A)**: Hold the Power button for 1.5s → tap **"切换至 Mwrt 系统" (Switch to Mwrt)** below the power menu to reboot into Slot B Mwrt.
 - **SSH / CLI Commands**:
   ```sh
   # Inspect active & next boot slot status
   /data/openwrt-custom/bin/u60-bootctl status
 
-  # Switch to Slot A (Pure Stock ZTE OS)
+  # Switch to Slot A (Pure Stock OS)
   /data/openwrt-custom/bin/u60-bootctl stock && reboot
 
   # Switch to Slot B (Mwrt 7.3.9)
   /data/openwrt-custom/bin/u60-bootctl mwrt && reboot
   ```
-  *(In a bare Stock ZTE OS shell without `/data/openwrt-custom`, the underlying native commands are `/sbin/abctl --set_active 0 && reboot` for Slot A and `/sbin/abctl --set_active 1 && reboot` for Slot B.)*
+  *(In a bare Stock OS shell without `/data/openwrt-custom`, the underlying native commands are `/sbin/abctl --set_active 0 && reboot` for Slot A and `/sbin/abctl --set_active 1 && reboot` for Slot B.)*
 
 #### 3. Restoring Original Stock Boot Backup to Slot A / Lossless Uninstall
 
@@ -224,15 +224,15 @@ During initial installation, `u60-install.sh` automatically saves verified gzip 
 
 #### 4. Fastboot Unbrick & Emergency Recovery (When OS Cannot Boot)
 
-- **Automatic Watchdog Fallback**: Slot B includes an **EL2 60s hardware watchdog** and **90s boot health check** — consecutive boot failures automatically roll back to Slot A Stock ZTE OS without needing a PC.
+- **Automatic Watchdog Fallback**: Slot B includes an **EL2 60s hardware watchdog** and **90s boot health check** — consecutive boot failures automatically roll back to Slot A Stock OS without needing a PC.
 - **Manual Fastboot Entry**: Hold the physical **Reset pinhole (`GPIO 93`)** with a SIM ejector pin for ~1s during power-on or reboot to enter Qualcomm `Fastboot` before kernel init (`fastboot devices`).
 - **Requirements on PC**: Android `platform-tools` (`fastboot` CLI), a USB-C data cable, and your `AVB_LE`-signed Stock `boot` backup (`stock_boot_a.img`, decompressed from `stock-boot-a-orig.img.gz`).
   1. **Universal RAM Boot (Works even if bootloader `devinfo` is locked)**:
-     Because ZTE U60 Pro also tracks A/B boot slots in `recoveryinfo` (`mmcblk0p46`), booting the signed Stock kernel in RAM first is the most reliable recovery method:
+     Because U60 Pro also tracks A/B boot slots in `recoveryinfo` (`mmcblk0p46`), booting the signed Stock kernel in RAM first is the most reliable recovery method:
      ```bash
      fastboot boot stock_boot_a.img
      ```
-     Once Stock ZTE OS comes online, run `/data/openwrt-custom/bin/u60-bootctl stock && reboot` (or `sh u60-install.sh --uninstall`) to persist Slot A permanently.
+     Once Stock OS comes online, run `/data/openwrt-custom/bin/u60-bootctl stock && reboot` (or `sh u60-install.sh --uninstall`) to persist Slot A permanently.
   2. **Direct Partition Flash in Fastboot (Requires unlocked `devinfo`)**:
      Remember Slot A's partition name is **`boot`** (not `boot_a`):
      ```bash

@@ -1312,7 +1312,7 @@
       tagCls = 'success';
     }
 
-    const minRows = 3; // PCC + SCC0 + SCC1 (ZTE U60 Pro 3CC)
+    const minRows = 3; // PCC + SCC0 + SCC1 (U60 Pro 3CC)
     const totalRows = Math.max(minRows, rawList.length);
     const rowsHtml = [];
     for (let i = 0; i < totalRows; i++) {
@@ -2920,9 +2920,9 @@
   // ---------- TAB 3: WI-FI 7 ----------
   function renderWifi() {
     const wf = (state && state.wifi) || {};
-    const r2 = (wf.radios && wf.radios['2g']) || { enabled: true, ssid: 'ZTE_U60Pro', key: '', channel: 11, htmode: 'EHT40', txpower: 30 };
-    const r5 = (wf.radios && wf.radios['5g']) || { enabled: true, ssid: 'ZTE_U60Pro', key: '', channel: 36, htmode: 'EHT80', txpower: 30 };
-    const r6 = (wf.radios && wf.radios['6g']) || { enabled: false, ssid: 'ZTE_U60Pro_6G', key: '', channel: 37, htmode: 'EHT320', txpower: 30 };
+    const r2 = (wf.radios && wf.radios['2g']) || { enabled: true, ssid: 'Mwrt_U60Pro', key: '', channel: 11, htmode: 'EHT40', txpower: 30 };
+    const r5 = (wf.radios && wf.radios['5g']) || { enabled: true, ssid: 'Mwrt_U60Pro', key: '', channel: 36, htmode: 'EHT80', txpower: 30 };
+    const r6 = (wf.radios && wf.radios['6g']) || { enabled: false, ssid: 'Mwrt_U60Pro_6G', key: '', channel: 37, htmode: 'EHT320', txpower: 30 };
     const cc = wf.country_code || 'US';
     const countryOpts = [
       ['US', 'US · 美国 (6 GHz 320 MHz)'],

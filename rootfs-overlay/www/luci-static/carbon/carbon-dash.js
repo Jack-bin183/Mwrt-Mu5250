@@ -1704,7 +1704,7 @@
 
 			function buildHero() {
 				const hostEl = h('h2', { class: 'cb-hero-title', text: 'mwrt' });
-				const subEl = h('p', { class: 'cb-hero-sub', text: 'ZTE U60 Pro (MU5250) · 25.12.6' });
+				const subEl = h('p', { class: 'cb-hero-sub', text: 'U60 Pro (MU5250) · 25.12.6' });
 				const netEl = h('span', { class: 'cb-pill off', text: '…' });
 				const pwrEl = h('a', {
 					class: 'cb-power-link hidden',
@@ -1952,7 +1952,7 @@
 				const ver = (st.board && st.board.release && st.board.release.version) ||
 					(document.body && document.body.dataset.mwrtVersion) || '25.12.6';
 				view.hero.host.textContent = (ex && ex.brand) || 'mwrt';
-				view.hero.sub.textContent = 'ZTE U60 Pro (MU5250) · ' + ver;
+				view.hero.sub.textContent = 'U60 Pro (MU5250) · ' + ver;
 				if (ex) {
 					if (ex.ratLabel) view.hero.chipModem.textContent = ex.ratLabel;
 					view.hero.chipSms.textContent = ex.unreadSms > 0 ? ('短信 · ' + ex.unreadSms) : '短信';

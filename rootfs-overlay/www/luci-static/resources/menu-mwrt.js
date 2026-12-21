@@ -384,7 +384,7 @@ return baseclass.extend({
 			titleEl.textContent = titles[titles.length - 1];
 			subEl.textContent = titles.length > 1
 				? (titles.slice(0, -1).join(' › ') + (cat && cat.sub ? ' · ' + cat.sub : ''))
-				: ((cat && cat.sub) || 'ZTE U60 Pro (MU5250)');
+				: ((cat && cat.sub) || 'U60 Pro (MU5250)');
 		}
 	},
 
@@ -737,7 +737,7 @@ return baseclass.extend({
 
 			var dialog = E('div', { 'class': 'mwrt-modal-dialog', 'role': 'dialog', 'aria-label': '设备实时数据' }, [
 				E('div', { 'class': 'mwrt-dialog-head' }, [
-					E('h3', {}, [ '设备数据 · ZTE U60 Pro' ]),
+					E('h3', {}, [ '设备数据 · U60 Pro' ]),
 					closeBtn
 				]),
 				E('div', { 'class': 'mwrt-dialog-body' }, [

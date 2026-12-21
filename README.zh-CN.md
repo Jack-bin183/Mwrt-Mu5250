@@ -1,4 +1,4 @@
-# Mwrt · ZTE U60 Pro (MU5250) 主线 Linux 7.3.9 纯源码固件工程
+# Mwrt · U60 Pro (MU5250) 主线 Linux 7.3.9 纯源码固件工程
 
 <p>
   <a href="./README.md"><img src="https://img.shields.io/badge/Language-English-2563eb?style=for-the-badge" alt="English" /></a>
@@ -7,13 +7,13 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE-GPL--3.0--or--later-64748b?style=for-the-badge" alt="License" /></a>
 </p>
 
-**Mwrt** 是面向中兴 **U60 Pro (`MU5250` · 高通骁龙 X75 `SDX75` + FastConnect 7800 `WCN7850`)** 的独立主线 **Linux `7.3.9`** 与 **OpenWrt `25.12.6`** 双槽位定制固件源码工程。
+**Mwrt** 是面向 **U60 Pro (`MU5250` · 高通骁龙 X75 `SDX75` + FastConnect 7800 `WCN7850`)** 的独立主线 **Linux `7.3.9`** 与 **OpenWrt `25.12.6`** 双槽位定制固件源码工程。
 
 - **项目官网**：https://mwrt.me
 - **在线交互体验后台**：https://mwrt.me/demo.php
 
 > [!IMPORTANT]
-> **纯源码分发说明**：本仓库**仅提供纯源码工程，不包含任何预编译二进制程序、固件镜像或在线一键直刷链接**。使用前必须先在 Linux 编译环境中提取您本人设备的原厂无线校准文件并**自行完成全量编译**，生成本地刷机包后再在中兴原厂系统中刷入。
+> **纯源码分发说明**：本仓库**仅提供纯源码工程，不包含任何预编译二进制程序、固件镜像或在线一键直刷链接**。使用前必须先在 Linux 编译环境中提取您本人设备的原厂无线校准文件并**自行完成全量编译**，生成本地刷机包后再在原厂系统中刷入。
 
 ---
 
@@ -56,7 +56,7 @@
 - **5G 基带深度协同与全栈语音**：原生 `AF_QIPCRTR` 双栈驻网、载波聚合与邻区实时信令解码、锁频/锁小区、双卡槽 IMEI 读取、5G VoNR / VoLTE 高清通话（网页直拨与标准 SIP 分机）及内置 `lpac` eSIM 写卡管理。
 - **`mwrt.me` 默认本机域名与双端控制台**：局域网 DNS 默认将 **`mwrt.me`** 解析至路由器本机 LAN IP（默认 `192.168.0.1`，修改网段后自动同步），内置桌面端轻拟物玻璃主题与 `/u60/` 移动端自适应控制台。
 - **A/B 双槽位共存与原厂长按电源键切换**：
-  - **A 槽 (`_a`)**：100% 保留中兴原厂系统，在原厂系统**长按机身电源键**即可在弹出菜单中点击 **「切换至 Mwrt 系统」** 重启进入 B 槽。
+  - **A 槽 (`_a`)**：100% 保留原厂系统，在原厂系统**长按机身电源键**即可在弹出菜单中点击 **「切换至 Mwrt 系统」** 重启进入 B 槽。
   - **B 槽 (`_b`)**：运行 **Mwrt `7.3.9`**，在 Mwrt 小屏**长按机身电源键**点击 **「原厂系统」** 即可一键切回 A 槽原厂系统，双系统自动同步真实库仑计电量（`/cache/battery_percent`）。
 - **内核引导前物理 Reset (`GPIO 93`) 直入 Fastboot 防砖**：
   - A 槽与 B 槽引导镜像均内置**裸机级内核入口前 `TLMM GPIO 93` 复位键监听**。无论系统配置如何，只要在开机或重启瞬间用取卡针按住机身 **Reset 复位孔** 约 0.5–1 秒，即可在 Linux 内核初始化之前直接写入 PMK8550 SDAM 引导标志并进入 **Fastboot 模式**。
@@ -84,7 +84,7 @@ cd Mwrt-Mu5250
 
 ### 2. 从您自己的 U60 Pro 原厂系统提取无线校准与固件
 
-本仓库不包含高通/中兴专有无线固件二进制。连接运行中兴原厂系统（兼容 `B27` / `B28` / `B31` 等各版本原厂底包，自动校验 `regdb.bin` 16-bit XOR 校验和）且已开启 root SSH 的 U60 Pro（默认 `192.168.0.1`），执行提取脚本自动导出 `WCN7850` 固件并生成 `board-2.bin`：
+本仓库不包含专有无线固件二进制。连接运行原厂系统（兼容 `B27` / `B28` / `B31` 等各版本原厂底包，自动校验 `regdb.bin` 16-bit XOR 校验和）且已开启 root SSH 的 U60 Pro（默认 `192.168.0.1`），执行提取脚本自动导出 `WCN7850` 固件并生成 `board-2.bin`：
 
 ```bash
 ./scripts/extract-stock-firmware.sh root@192.168.0.1
@@ -119,9 +119,9 @@ cd Mwrt-Mu5250
 
 ---
 
-## 第二步：在中兴原厂系统中刷入自编译固件
+## 第二步：在原厂系统中刷入自编译固件
 
-> **刷机前提**：设备处于中兴 U60 Pro (`MU5250`) 原厂系统，已获取原厂 root SSH / WebSSH 终端权限，建议电量保持在 30% 以上。
+> **刷机前提**：设备处于U60 Pro (`MU5250`) 原厂系统，已获取原厂 root SSH / WebSSH 终端权限，建议电量保持在 30% 以上。
 
 ### 方式 A：上传自编译安装包离线刷入（推荐）
 
@@ -167,7 +167,7 @@ cd Mwrt-Mu5250
 
 #### 1. 分区对应关系与机内自动备份位置
 
-Mwrt 从不改动原厂的 `system_a`（`/dev/mmcblk0p59`）、`system_b`（`/dev/mmcblk0p60`）、`modem_a`/`modem_b` 及射频校准分区。操作引导分区时请特别留意中兴 U60 Pro (`MU5250`) 的 GPT / Fastboot 分区命名：
+Mwrt 从不改动原厂的 `system_a`（`/dev/mmcblk0p59`）、`system_b`（`/dev/mmcblk0p60`）、`modem_a`/`modem_b` 及射频校准分区。操作引导分区时请特别留意U60 Pro (`MU5250`) 的 GPT / Fastboot 分区命名：
 
 | 槽位角色 | 块设备（原厂 / 宿主） | 块设备（Mwrt 容器内） | Fastboot 分区名 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -179,19 +179,19 @@ Mwrt 从不改动原厂的 `system_a`（`/dev/mmcblk0p59`）、`system_b`（`/de
 - **A 槽原始出厂引导备份**：`/data/openwrt-custom/state/stock-boot-a-orig.img.gz` *(若此前使用过 5.15 外部 `.ko` 解锁工具，同目录还会有 `stock-boot-a.img.gz`)*
 - **B 槽原始出厂引导备份**：`/data/openwrt-custom/state/stock-boot-b-orig.img.gz`
 
-> **电脑离线备份建议**：由于中兴官方不公开 U60 Pro 完整线刷底包，建议将机内的 `stock-boot-a-orig.img.gz`（或直接导出 `dd if=/dev/mmcblk0p42 bs=1048576 count=70 > stock_boot_a.img`）拷到电脑保存；有条件可一并备份 `recoveryinfo`（`mmcblk0p46`）、`system_a`（`mmcblk0p59`）、`zteoverlay`（`mmcblk0p64`）以及本机独有的射频校准分区（`fsg`、`modemst1`、`modemst2`、`persist` —— **仅限本机恢复，严禁跨机互刷**）。
+> **电脑离线备份建议**：由于官方不公开 U60 Pro 完整线刷底包，建议将机内的 `stock-boot-a-orig.img.gz`（或直接导出 `dd if=/dev/mmcblk0p42 bs=1048576 count=70 > stock_boot_a.img`）拷到电脑保存；有条件可一并备份 `recoveryinfo`（`mmcblk0p46`）、`system_a`（`mmcblk0p59`）、`zteoverlay`（`mmcblk0p64`）以及本机独有的射频校准分区（`fsg`、`modemst1`、`modemst2`、`persist` —— **仅限本机恢复，严禁跨机互刷**）。
 
 #### 2. Mwrt (B 槽) 与原厂系统 (A 槽) 互切方法
 
 - **机身电源键菜单切换**：
-  - 在 **Mwrt (B 槽)** 下：长按机身电源键 1.5 秒 → 点击屏幕上的 **「原厂系统」** → 自动重启回到 A 槽中兴原厂系统。
-  - 在 **中兴原厂系统 (A 槽)** 下：长按机身电源键 1.5 秒 → 点击关机菜单下方的 **「切换至 Mwrt 系统」** → 重启进入 B 槽 Mwrt。
+  - 在 **Mwrt (B 槽)** 下：长按机身电源键 1.5 秒 → 点击屏幕上的 **「原厂系统」** → 自动重启回到 A 槽原厂系统。
+  - 在 **原厂系统 (A 槽)** 下：长按机身电源键 1.5 秒 → 点击关机菜单下方的 **「切换至 Mwrt 系统」** → 重启进入 B 槽 Mwrt。
 - **SSH / 终端命令行切换**：
   ```sh
   # 查看当前及下次启动槽位状态
   /data/openwrt-custom/bin/u60-bootctl status
 
-  # 切回 A 槽（纯净中兴原厂系统）
+  # 切回 A 槽（纯净原厂系统）
   /data/openwrt-custom/bin/u60-bootctl stock && reboot
 
   # 切到 B 槽（Mwrt 7.3.9 系统）
