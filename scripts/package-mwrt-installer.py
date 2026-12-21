@@ -157,7 +157,7 @@ def main() -> None:
                             if rel == "www/luci-static/argon/css/cascade.css":
                                 data = b"\n".join(ln for ln in data.splitlines() if b"services-" not in ln) + b"\n"
                             ti.size = len(data)
-                            ti.mode = m.mode & 0o777
+                            ti.mode = (m.mode & 0o777) & ~0o022
                             tf.addfile(ti, io.BytesIO(data))
                         else:
                             continue

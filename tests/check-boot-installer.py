@@ -22,7 +22,7 @@ EXECUTABLES = """
 /bin/sh /etc/rc.common /sbin/procd /sbin/ubusd /sbin/netifd /sbin/uci
 /usr/bin/ucode /usr/bin/unshare /usr/sbin/dnsmasq /usr/sbin/dropbear
 /usr/sbin/uhttpd /usr/sbin/hostapd /usr/sbin/wpa_supplicant /usr/sbin/iw
-/usr/sbin/u60-kmod-ctl /usr/sbin/u60-wifi-mgr /usr/libexec/u60-wifi-hapd.sh
+/usr/sbin/u60-kmod-ctl /usr/bin/u60-ctl /usr/sbin/u60-ipa-accel /usr/sbin/u60-wifi-mgr /usr/libexec/u60-wifi-hapd.sh
 /usr/libexec/u60-wifi-sta.sh /usr/libexec/u60-wifi-dhcp.sh /usr/libexec/u60-5g-daemon.sh
 /usr/sbin/u60-qmi-wwan /usr/sbin/u60-ipa-ctl /usr/sbin/u60-nas-ctl /usr/sbin/u60-sim
 /usr/sbin/u60-modemd /usr/sbin/u60-bootsplash /usr/sbin/u60-screen-ui
