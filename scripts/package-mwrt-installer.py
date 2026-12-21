@@ -27,7 +27,7 @@ CUSTOM_BIN_MAP = {
     "usr/sbin/u60-ipa-ctl": BIN_DIR / "u60-ipa-ctl",
     "usr/sbin/u60-nas-ctl": BIN_DIR / "u60-nas-ctl",
     "usr/sbin/u60-sim": BIN_DIR / "u60-sim",
-    "usr/sbin/u60-lpac": BIN_DIR / "u60-lpac",
+    "usr/libexec/u60-lpac": BIN_DIR / "u60-lpac",
     "usr/sbin/u60-screen-ui": BIN_DIR / "u60-screen-ui",
     "usr/sbin/u60-bootsplash": BIN_DIR / "u60-bootsplash",
     "usr/libexec/u60-qmi-diag": BIN_DIR / "u60-qmi-diag",
