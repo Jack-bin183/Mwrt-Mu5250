@@ -165,19 +165,82 @@ The installer automatically:
 | **Web VoNR Phone** | `https://mwrt.me/cgi-bin/luci/admin/modem/voice` | Browser 5G VoNR / VoLTE calling (HTTPS required for mic access) |
 | **SSH Terminal** | `ssh root@mwrt.me` | Port `22`, shares the same password as WebUI |
 
-### Dual-Slot Switching & Recovery
+### Dual-Slot Switching, Backup Locations & Unbrick Guide
 
-1. **Long-Press Power Button to Switch OS**:
-   - In **Mwrt (Slot B)**: Hold the Power button for 1.5s → tap **"原厂系统" (Stock OS)** on the LCD to reboot into Slot A Stock ZTE OS.
-   - In **Stock ZTE OS (Slot A)**: Hold the Power button for 1.5s → tap **"切换至 Mwrt 系统" (Switch to Mwrt)** below the power menu to reboot into Slot B Mwrt.
-   - CLI equivalent: `u60-bootctl stock && reboot` (to Slot A) or `u60-bootctl mwrt && reboot` (to Slot B).
-2. **Physical Reset Pinhole -> Fastboot (Hardware Anti-Brick)**:
-   - Hold the physical **Reset pinhole (`GPIO 93`)** with a SIM ejector pin for ~1s while powering on or rebooting to enter Qualcomm `Fastboot` mode before kernel boot.
-   - Run `fastboot set_active a && fastboot reboot` to return immediately to Slot A Stock ZTE OS, or `fastboot boot` to test custom kernels in RAM.
-3. **Lossless Uninstall Back to Pure Single-Slot Stock OS**:
-   ```sh
-   sh /tmp/u60-install.sh --uninstall
-   ```
+#### 1. Partition Mapping & Automatic On-Device Backups
+
+Mwrt never modifies `system_a` (`/dev/mmcblk0p59`), `system_b` (`/dev/mmcblk0p60`), `modem_a`/`modem_b`, or RF calibration partitions. Pay special attention to the GPT / Fastboot partition names on ZTE U60 Pro (`MU5250`):
+
+| Role | Block Device (Host / Stock) | Block Device (Inside Mwrt) | Fastboot Partition Name | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Slot A Boot (Stock)** | `/dev/mmcblk0p42` | `/proc/1/root/dev/mmcblk0p42` | **`boot`** *(no `_a` suffix!)* | 70 MiB (`73,400,320` B), Stock `5.15` kernel |
+| **Slot B Boot (Mwrt)** | `/dev/mmcblk0p43` | `/proc/1/root/dev/mmcblk0p43` | **`boot_b`** | 70 MiB (`73,400,320` B), Mainline `7.3.9` kernel |
+| **A/B Slot Selector** | `/dev/mmcblk0p46` | `/proc/1/root/dev/mmcblk0p46` | `recoveryinfo` | Managed by `u60-bootctl` / `/sbin/abctl` |
+
+During initial installation, `u60-install.sh` automatically saves verified gzip backups on persistent `/data` (`/dev/mmcblk0p68`):
+- **Slot A original factory boot**: `/data/openwrt-custom/state/stock-boot-a-orig.img.gz` *(or `stock-boot-a.img.gz` if 5.15 `.ko` module unlock was used previously)*
+- **Slot B original factory boot**: `/data/openwrt-custom/state/stock-boot-b-orig.img.gz`
+
+> **Recommended Offline PC Backup**: Since ZTE does not publish full factory flash packages, we recommend copying `stock-boot-a-orig.img.gz` (or dumping `dd if=/dev/mmcblk0p42 bs=1048576 count=70 > stock_boot_a.img`) to your computer, and optionally backing up `recoveryinfo` (`mmcblk0p46`), `system_a` (`mmcblk0p59`), `zteoverlay` (`mmcblk0p64`), and your unit's unique RF calibration partitions (`fsg`, `modemst1`, `modemst2`, `persist` — **never cross-flash RF partitions across different devices**).
+
+#### 2. Switching Between Mwrt (Slot B) and Stock ZTE OS (Slot A)
+
+- **Touchscreen Power Menu**:
+  - In **Mwrt (Slot B)**: Hold the Power button for 1.5s → tap **"原厂系统" (Stock OS)** to reboot into Slot A Stock ZTE OS.
+  - In **Stock ZTE OS (Slot A)**: Hold the Power button for 1.5s → tap **"切换至 Mwrt 系统" (Switch to Mwrt)** below the power menu to reboot into Slot B Mwrt.
+- **SSH / CLI Commands**:
+  ```sh
+  # Inspect active & next boot slot status
+  /data/openwrt-custom/bin/u60-bootctl status
+
+  # Switch to Slot A (Pure Stock ZTE OS)
+  /data/openwrt-custom/bin/u60-bootctl stock && reboot
+
+  # Switch to Slot B (Mwrt 7.3.9)
+  /data/openwrt-custom/bin/u60-bootctl mwrt && reboot
+  ```
+  *(In a bare Stock ZTE OS shell without `/data/openwrt-custom`, the underlying native commands are `/sbin/abctl --set_active 0 && reboot` for Slot A and `/sbin/abctl --set_active 1 && reboot` for Slot B.)*
+
+#### 3. Restoring Original Stock Boot Backup to Slot A / Lossless Uninstall
+
+- **One-Command Lossless Uninstall Back to Pure Factory Stock**:
+  ```sh
+  sh /tmp/u60-install.sh --uninstall --purge
+  ```
+  Automatically restores original `boot_a` & `boot_b` with physical SHA-256 readback verification, resets baseband VoNR/cell-lock NV to factory defaults, restores Stock `/etc/rc.common`, switches active boot slot to Slot A, and removes `/data/openwrt-custom` (when run from Stock OS).
+- **Manually Reflashing Slot A (`mmcblk0p42`) from On-Device Backup in Mwrt SSH**:
+  ```sh
+  # Option 1: Built-in verifier & zero-padded flasher
+  /data/openwrt-custom/bin/u60-slot-a-fastboot-patch restore-slot-a \
+    /data/openwrt-custom/state/stock-boot-a-orig.img.gz /proc/1/root/dev/mmcblk0p42
+
+  # Option 2: Manual dd (zero-fill full 70 MiB partition first to avoid trailing non-zero bytes)
+  dd if=/dev/zero of=/proc/1/root/dev/mmcblk0p42 bs=1048576 count=70 conv=fsync
+  gzip -dc /data/openwrt-custom/state/stock-boot-a-orig.img.gz | \
+    dd of=/proc/1/root/dev/mmcblk0p42 bs=1048576 conv=notrunc,fsync
+  sync
+  ```
+  *(Note: Restoring the untouched factory `boot_a` image returns Slot A to 100% factory bytes and removes the Slot A pre-kernel `GPIO 93` Fastboot stub; Slot B's `GPIO 93` Fastboot rescue remains active.)*
+
+#### 4. Fastboot Unbrick & Emergency Recovery (When OS Cannot Boot)
+
+- **Automatic Watchdog Fallback**: Slot B includes an **EL2 60s hardware watchdog** and **90s boot health check** — consecutive boot failures automatically roll back to Slot A Stock ZTE OS without needing a PC.
+- **Manual Fastboot Entry**: Hold the physical **Reset pinhole (`GPIO 93`)** with a SIM ejector pin for ~1s during power-on or reboot to enter Qualcomm `Fastboot` before kernel init (`fastboot devices`).
+- **Requirements on PC**: Android `platform-tools` (`fastboot` CLI), a USB-C data cable, and your `AVB_LE`-signed Stock `boot` backup (`stock_boot_a.img`, decompressed from `stock-boot-a-orig.img.gz`).
+  1. **Universal RAM Boot (Works even if bootloader `devinfo` is locked)**:
+     Because ZTE U60 Pro also tracks A/B boot slots in `recoveryinfo` (`mmcblk0p46`), booting the signed Stock kernel in RAM first is the most reliable recovery method:
+     ```bash
+     fastboot boot stock_boot_a.img
+     ```
+     Once Stock ZTE OS comes online, run `/data/openwrt-custom/bin/u60-bootctl stock && reboot` (or `sh u60-install.sh --uninstall`) to persist Slot A permanently.
+  2. **Direct Partition Flash in Fastboot (Requires unlocked `devinfo`)**:
+     Remember Slot A's partition name is **`boot`** (not `boot_a`):
+     ```bash
+     fastboot flash boot stock_boot_a.img
+     fastboot flash boot_b stock_boot_a.img
+     fastboot --set-active=a
+     fastboot reboot
+     ```
 
 ---
 

@@ -163,19 +163,82 @@ cd Mwrt-Mu5250
 | **网页高清电话** | `https://mwrt.me/cgi-bin/luci/admin/modem/voice` | WebAudio / VoNR 浏览器语音通话（需 HTTPS 授权麦克风） |
 | **SSH 终端** | `ssh root@mwrt.me` | 端口 `22`，与网页后台共用密码 |
 
-### 双系统切换与救砖
+### 双系统切换、备份位置与 Fastboot 救砖指南
 
-1. **长按电源键互切双系统**：
-   - 在 **Mwrt (B 槽)** 下：长按机身电源键 1.5 秒 → 点击屏幕上的 **「原厂系统」** → 自动重启回到 A 槽中兴原厂系统。
-   - 在 **中兴原厂系统 (A 槽)** 下：长按机身电源键 1.5 秒 → 点击关机菜单下方的 **「切换至 Mwrt 系统」** → 显示切换提示并重启进入 B 槽 Mwrt。
-   - 终端命令切换：`u60-bootctl stock && reboot`（回 A 槽原厂）或 `u60-bootctl mwrt && reboot`（去 B 槽 Mwrt）。
-2. **物理 Reset 键强制进入 Fastboot（硬件级防砖）**：
-   - 在关机插线开机或重启黑屏瞬间，用取卡针**按住机身 Reset 复位孔 (`GPIO 93`)** 不放约 1 秒，设备将在内核引导前直接进入高通 `Fastboot` 模式（`fastboot devices` 可见）。
-   - 在 Fastboot 下执行 `fastboot set_active a && fastboot reboot` 即可切回 A 槽原厂系统，或执行 `fastboot boot` 纯内存调试新内核。
-3. **无损卸载并还原纯净原厂单系统**：
-   ```sh
-   sh /tmp/u60-install.sh --uninstall
-   ```
+#### 1. 分区对应关系与机内自动备份位置
+
+Mwrt 从不改动原厂的 `system_a`（`/dev/mmcblk0p59`）、`system_b`（`/dev/mmcblk0p60`）、`modem_a`/`modem_b` 及射频校准分区。操作引导分区时请特别留意中兴 U60 Pro (`MU5250`) 的 GPT / Fastboot 分区命名：
+
+| 槽位角色 | 块设备（原厂 / 宿主） | 块设备（Mwrt 容器内） | Fastboot 分区名 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **A 槽引导（原厂）** | `/dev/mmcblk0p42` | `/proc/1/root/dev/mmcblk0p42` | **`boot`** *(注意无 `_a` 后缀！)* | 70 MiB (`73,400,320` 字节)，原厂 `5.15` 内核 |
+| **B 槽引导（Mwrt）** | `/dev/mmcblk0p43` | `/proc/1/root/dev/mmcblk0p43` | **`boot_b`** | 70 MiB (`73,400,320` 字节)，主线 `7.3.9` 内核 |
+| **A/B 槽位控制块** | `/dev/mmcblk0p46` | `/proc/1/root/dev/mmcblk0p46` | `recoveryinfo` | 由 `u60-bootctl` / `/sbin/abctl` 读写 |
+
+首次通过 `u60-install.sh` 刷机时，脚本会自动在持久化的 `/data` 分区（`/dev/mmcblk0p68`，重刷内核不丢）生成带校验的原厂引导备份：
+- **A 槽原始出厂引导备份**：`/data/openwrt-custom/state/stock-boot-a-orig.img.gz` *(若此前使用过 5.15 外部 `.ko` 解锁工具，同目录还会有 `stock-boot-a.img.gz`)*
+- **B 槽原始出厂引导备份**：`/data/openwrt-custom/state/stock-boot-b-orig.img.gz`
+
+> **电脑离线备份建议**：由于中兴官方不公开 U60 Pro 完整线刷底包，建议将机内的 `stock-boot-a-orig.img.gz`（或直接导出 `dd if=/dev/mmcblk0p42 bs=1048576 count=70 > stock_boot_a.img`）拷到电脑保存；有条件可一并备份 `recoveryinfo`（`mmcblk0p46`）、`system_a`（`mmcblk0p59`）、`zteoverlay`（`mmcblk0p64`）以及本机独有的射频校准分区（`fsg`、`modemst1`、`modemst2`、`persist` —— **仅限本机恢复，严禁跨机互刷**）。
+
+#### 2. Mwrt (B 槽) 与原厂系统 (A 槽) 互切方法
+
+- **机身电源键菜单切换**：
+  - 在 **Mwrt (B 槽)** 下：长按机身电源键 1.5 秒 → 点击屏幕上的 **「原厂系统」** → 自动重启回到 A 槽中兴原厂系统。
+  - 在 **中兴原厂系统 (A 槽)** 下：长按机身电源键 1.5 秒 → 点击关机菜单下方的 **「切换至 Mwrt 系统」** → 重启进入 B 槽 Mwrt。
+- **SSH / 终端命令行切换**：
+  ```sh
+  # 查看当前及下次启动槽位状态
+  /data/openwrt-custom/bin/u60-bootctl status
+
+  # 切回 A 槽（纯净中兴原厂系统）
+  /data/openwrt-custom/bin/u60-bootctl stock && reboot
+
+  # 切到 B 槽（Mwrt 7.3.9 系统）
+  /data/openwrt-custom/bin/u60-bootctl mwrt && reboot
+  ```
+  *(若在没有 `/data/openwrt-custom` 的纯原厂终端手动切槽，底层原生命令为 `/sbin/abctl --set_active 0 && reboot` 回 A 槽、`/sbin/abctl --set_active 1 && reboot` 去 B 槽。)*
+
+#### 3. 将备份刷回 A 槽 / 无损卸载还原纯出厂状态
+
+- **一键无损卸载并彻底还原原厂单系统（推荐）**：
+  ```sh
+  sh /tmp/u60-install.sh --uninstall --purge
+  ```
+  自动用机内备份恢复出厂 `boot_a` / `boot_b`（含物理回读 SHA-256 校验）、还原基带默认语音/锁频 NV、恢复原厂 `/etc/rc.common`、切回 A 槽并在原厂环境下清理 `/data/openwrt-custom`。
+- **在 Mwrt 的 SSH 中手动将机内备份刷回 A 槽 (`mmcblk0p42`)**：
+  ```sh
+  # 方式一：使用内置校验与自动补零刷写工具
+  /data/openwrt-custom/bin/u60-slot-a-fastboot-patch restore-slot-a \
+    /data/openwrt-custom/state/stock-boot-a-orig.img.gz /proc/1/root/dev/mmcblk0p42
+
+  # 方式二：使用 dd 手动刷回（先清零整块 70 MiB 分区，防止签名页后残留非零脏数据）
+  dd if=/dev/zero of=/proc/1/root/dev/mmcblk0p42 bs=1048576 count=70 conv=fsync
+  gzip -dc /data/openwrt-custom/state/stock-boot-a-orig.img.gz | \
+    dd of=/proc/1/root/dev/mmcblk0p42 bs=1048576 conv=notrunc,fsync
+  sync
+  ```
+  *(注：刷回纯出厂未修改的 `boot_a` 备份后，A 槽将恢复 100% 出厂字节，对应的“在 A 槽开机按 Reset 进 Fastboot”防砖桩也会被还原；B 槽的 Reset 进 Fastboot 不受影响。)*
+
+#### 4. 系统无法启动时的 Fastboot 救砖与恢复
+
+- **硬件看门狗自动回退**：B 槽内置 **EL2 60 秒硬件看门狗 + 90 秒启动健康自检**，若连续启动失败无需插电脑也会自动切回 A 槽原厂系统。
+- **手动强制进入 Fastboot**：在关机插线开机或重启黑屏瞬间，用取卡针**按住机身物理 Reset 复位孔 (`GPIO 93`)** 约 1 秒，即可在内核引导前直入高通 `Fastboot` 模式（`fastboot devices` 可见）。
+- **电脑端所需准备**：安装 Android `platform-tools`（`fastboot` 命令）、一根支持数据传输的 USB-C 线，以及一份带合法 `AVB_LE` 签名的原厂 `boot` 备份镜像（由 `stock-boot-a-orig.img.gz` 解压得到的 `stock_boot_a.img`）。
+  1. **方法一（最通用，未解锁 `devinfo` 的零售机同样可用）—— 内存直启原厂内核**：
+     由于 U60 Pro 除 GPT 标志外还通过私有 `recoveryinfo`（`mmcblk0p46`）管理启动槽位，直接不写盘从内存拉起原厂内核最稳妥：
+     ```bash
+     fastboot boot stock_boot_a.img
+     ```
+     待原厂 5.15 系统启动后，进终端执行 `/data/openwrt-custom/bin/u60-bootctl stock && reboot`（或 `sh u60-install.sh --uninstall`）即可永久固定回 A 槽原厂。
+  2. **方法二（已解锁 `devinfo` 的设备）—— Fastboot 直接重刷引导分区**：
+     注意 A 槽分区名为 **`boot`**（没有 `_a`）：
+     ```bash
+     fastboot flash boot stock_boot_a.img
+     fastboot flash boot_b stock_boot_a.img
+     fastboot --set-active=a
+     fastboot reboot
+     ```
 
 ---
 
