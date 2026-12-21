@@ -831,7 +831,9 @@ klog "Launching Mwrt 25.12.6 procd from $OWRT_RUN_ROOT via $UNSHARE_BIN"
             fi
         fi
     fi
-    if [ -x "$R/usr/sbin/hostapd" ]; then
+    # A bind mount follows hostapd -> wpad and would also intercept wpa_supplicant.
+    # u60-wifi-hapd.sh already strips vendor options from mainline AP configs.
+    if [ -x "$R/usr/sbin/hostapd" ] && [ ! -L "$R/usr/sbin/hostapd" ]; then
         mkdir -p "$R/tmp/.u60-hapd-orig"
         : > "$R/tmp/.u60-hapd-orig/hostapd"
         mount --bind "$R/usr/sbin/hostapd" "$R/tmp/.u60-hapd-orig/hostapd" 2>/dev/null || :
