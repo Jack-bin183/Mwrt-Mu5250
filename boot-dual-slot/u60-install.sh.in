@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# U60 Pro (MU5250) · Mwrt 7.3.9 (Mainline Linux 7.3.9 + OpenWrt 25.12.6)
+# U60 Pro (MU5250) · Mwrt 7.3.9 (Mainline Linux 7.3.9 + OpenWrt 25.12.7)
 # 原厂系统一键双槽刷机 / 保配置升级 / 无损还原脚本
 #
 # 双槽位防砖架构：
@@ -505,7 +505,7 @@ esac
 # ==============================================================================
 # [5/6] 同步本机出厂 Wi-Fi / MAC 参数、设置 mwrt.me 本地解析与管理员密码
 # ==============================================================================
-info "[5/6] 正在配置 Mwrt 25.12.6 根文件系统与本机出厂参数..."
+info "[5/6] 正在配置 Mwrt 25.12.7 根文件系统与本机出厂参数..."
 NEW_ROOT="$STAGE_DIR/rootfs"
 mkdir -p "$NEW_ROOT/dev"
 [ -e "$NEW_ROOT/dev/null" ]    || mknod -m 666 "$NEW_ROOT/dev/null" c 1 3 2>/dev/null || :
@@ -517,6 +517,7 @@ MAC_2G="$(stock_uci_get wireless.main_2g.macaddr | tr 'A-F' 'a-f')"
 SSID_SHOW="Mwrt_U60Pro"
 if [ "$IS_UPGRADE" = "1" ]; then
 	OLD_ROOT="$CUSTOM_BASE/current"
+	OV_OLD_UPPER="$CUSTOM_BASE/overlay-rw/upper"
 	for _keep in \
 		etc/config/u60_wifi \
 		etc/config/network \
@@ -528,7 +529,10 @@ if [ "$IS_UPGRADE" = "1" ]; then
 		etc/crontabs/root \
 		etc/shadow \
 		etc/sysupgrade.conf; do
-		if [ -f "$OLD_ROOT/$_keep" ]; then
+		if [ -f "$OV_OLD_UPPER/$_keep" ]; then
+			mkdir -p "$(dirname "$NEW_ROOT/$_keep")"
+			cp -pf "$OV_OLD_UPPER/$_keep" "$NEW_ROOT/$_keep"
+		elif [ -f "$OLD_ROOT/$_keep" ]; then
 			mkdir -p "$(dirname "$NEW_ROOT/$_keep")"
 			cp -pf "$OLD_ROOT/$_keep" "$NEW_ROOT/$_keep"
 		fi
@@ -536,6 +540,14 @@ if [ "$IS_UPGRADE" = "1" ]; then
 	if [ -d "$OLD_ROOT/etc/dropbear" ]; then
 		mkdir -p "$NEW_ROOT/etc/dropbear"
 		cp -pf "$OLD_ROOT/etc/dropbear/"* "$NEW_ROOT/etc/dropbear/" 2>/dev/null || :
+	fi
+	if [ -d "$OV_OLD_UPPER/etc/dropbear" ]; then
+		mkdir -p "$NEW_ROOT/etc/dropbear"
+		cp -pf "$OV_OLD_UPPER/etc/dropbear/"* "$NEW_ROOT/etc/dropbear/" 2>/dev/null || :
+	fi
+	if [ -d "$OV_OLD_UPPER/etc/tailscale" ]; then
+		mkdir -p "$NEW_ROOT/etc/tailscale"
+		cp -af "$OV_OLD_UPPER/etc/tailscale/." "$NEW_ROOT/etc/tailscale/" 2>/dev/null || :
 	fi
 	SSID_SHOW="$(chroot "$NEW_ROOT" /sbin/uci -q get u60_wifi.radio_5g.ssid 2>/dev/null || echo 已保留原有配置)"
 	ok "已无损继承现有配置、密码与 SSH 主机密钥。"
@@ -629,6 +641,10 @@ fi
 mv "$NEW_ROOT" "$VER_DIR"
 ln -sfn "$VER_DIR" "$CUSTOM_BASE/current"
 rm -rf "${VER_DIR}.old" "$STAGE_DIR"
+if [ "$RESET_CONFIG" = "1" ] && [ "$IN_MWRT" = "0" ]; then
+	rm -rf "$CUSTOM_BASE/overlay-rw"
+	rm -f "$STATE_DIR/overlay_base_target"
+fi
 if [ "$IN_MWRT" = "0" ]; then
 	rm -rf "$CUSTOM_BASE/mainline-overlay"
 	mkdir -p "$CUSTOM_BASE/mainline-overlay"

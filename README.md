@@ -7,7 +7,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-64748b?style=for-the-badge" alt="License" /></a>
 </p>
 
-**Mwrt** is an independent **Mainline Linux `7.3.9`** + **OpenWrt `25.12.6`** dual-slot firmware source project for the **U60 Pro (`MU5250` · Qualcomm Snapdragon X75 `SDX75` + FastConnect 7800 `WCN7850`)**.
+**Mwrt** is an independent **Mainline Linux `7.3.9`** + **OpenWrt `25.12.7`** dual-slot firmware source project for the **U60 Pro (`MU5250` · Qualcomm Snapdragon X75 `SDX75` + FastConnect 7800 `WCN7850`)**.
 
 - **Official Website**: https://mwrt.me
 - **Interactive Live WebUI Demo**: https://mwrt.me/demo.php
@@ -57,7 +57,7 @@
 
 ## Key Highlights
 
-- **Mainline Linux `7.3.9` + OpenWrt `25.12.6`**: Custom `SDX75` device tree (`sdx75-zte-mu5250.dts`), PCIe Gen3, MPSS remoteproc, Type-C USB 3.1 dual-role (`CDC-NCM` LAN / USB host tethering / **18W OTG reverse fast charging**), unplugged `s2idle` deep sleep, and QMI baseband thermal throttling.
+- **Mainline Linux `7.3.9` + OpenWrt `25.12.7`**: Custom `SDX75` device tree (`sdx75-zte-mu5250.dts`), PCIe Gen3, MPSS remoteproc, Type-C USB 3.1 dual-role (`CDC-NCM` LAN / USB host tethering / **18W OTG reverse fast charging**), unplugged `s2idle` deep sleep, and QMI baseband thermal throttling.
 - **IPAv6.0 + Wi-Fi 7 WDI3 Hardware Offload**: Native mainline `ipa` DDR hardware NAT, 802.3 header insertion, and `ath12k` WDI3 hardware rings with dual-stack IPv4 NAT + IPv6 `nf_flowtable` offload, plus concurrent 2.4G / 5G / **6 GHz `320 MHz` (`EHT320`)** AP support.
 - **Deep 5G Baseband Integration & Full-Stack Voice**: Native `AF_QIPCRTR` dual-stack data session management, real-time NR/LTE carrier aggregation & 3GPP RRC/NAS signaling decoder, band/PCI cell locking, dual-SIM IMEI readout, **16 kHz EVS-WB 5G VoNR / VoLTE** calls (browser WebAudio dialer + standard SIP extension), and built-in `lpac` eUICC profile management.
 - **`mwrt.me` Default Local Gateway Domain & Auto-Routing Dual WebUI**: Built-in LAN DNS resolves **`mwrt.me`** directly to the router's own LAN IP (`192.168.0.1` by default, automatically tracking LAN subnet changes); visiting the root URL automatically routes desktop browsers to the frosted-glass LuCI console and mobile browsers to `/u60/`, while remembering manual view switches.
@@ -117,7 +117,7 @@ Proprietary wireless blobs are not distributed in this repository. Connect your 
 ```
 
 This script automatically builds everything from source:
-1. Clones and builds **OpenWrt `v25.12.6`** (`aarch64_generic` musl toolchain, base rootfs, and subreaper `procd`);
+1. Clones and builds **OpenWrt `v25.12.7`** (`aarch64_generic` musl toolchain, base rootfs, and subreaper `procd`);
 2. Cross-compiles static `FreeType 2.13.3`, all custom C daemons, the Slot A Fastboot anti-brick patcher, and the 60 FPS DRM/KMS touchscreen UI;
 3. Cross-compiles static `qrtr` / `rmtfs` daemons and packages the `pycrate` 3GPP signaling runtime;
 4. Downloads mainline **Linux `7.3.9`** from `kernel.org`, applies `kernel-7.3.9/patches/linux-7.3.9-u60pro-core.patch` plus all U60 Pro board drivers/DTS, compiles `Image` + `sdx75-zte-mu5250.dtb`, and signs `kernel-7.3.9/mwrt-7.3.9-boot.img` (`AVB_LE`);
@@ -255,10 +255,10 @@ During initial installation, `u60-install.sh` automatically saves verified gzip 
 ```text
 ├── kernel-7.3.9/          # Mainline Linux 7.3.9 core patch, DTS, IPA/WDI3/display/power/audio drivers & AVB_LE signer
 ├── boot-dual-slot/        # A/B slot controller (u60-bootctl), Stock OS hooks & dual-slot installer template
-├── rootfs-overlay/        # Mwrt 25.12.6 rootfs overlay, frosted-glass LuCI theme, mwrt.me DNS & management views
+├── rootfs-overlay/        # Mwrt 25.12.7 rootfs overlay, frosted-glass LuCI theme, mwrt.me DNS & management views
 ├── native-screen/         # 320x480 60 FPS DRM/KMS touchscreen UI, bootsplash & Stock OS power-menu hook
 ├── src/                   # QMI WWAN, DIAG/QSH signaling, VoNR/SIP voice, eUICC LPA & Slot A Fastboot patcher in C
-├── configs/               # OpenWrt 25.12.6 build configurations
+├── configs/               # OpenWrt 25.12.7 build configurations
 ├── patches/               # OpenWrt procd subreaper & lpac eUICC patches
 ├── scripts/               # Factory firmware extractor, full source build script & installer packager
 └── tests/                 # Automated regression test suite

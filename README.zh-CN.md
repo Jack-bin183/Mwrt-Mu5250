@@ -7,7 +7,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE-GPL--3.0--or--later-64748b?style=for-the-badge" alt="License" /></a>
 </p>
 
-**Mwrt** 是面向 **U60 Pro (`MU5250` · 高通骁龙 X75 `SDX75` + FastConnect 7800 `WCN7850`)** 的独立主线 **Linux `7.3.9`** 与 **OpenWrt `25.12.6`** 双槽位定制固件源码工程。
+**Mwrt** 是面向 **U60 Pro (`MU5250` · 高通骁龙 X75 `SDX75` + FastConnect 7800 `WCN7850`)** 的独立主线 **Linux `7.3.9`** 与 **OpenWrt `25.12.7`** 双槽位定制固件源码工程。
 
 - **项目官网**：https://mwrt.me
 - **在线交互体验后台**：https://mwrt.me/demo.php
@@ -57,7 +57,7 @@
 
 ## 核心特性
 
-- **主线 Linux `7.3.9` + OpenWrt `25.12.6`**：完整适配 `SDX75` 设备树、PCIe Gen3、MPSS 远端处理器、Type-C USB 3.1 双角色（`CDC-NCM` 网卡 / 外接网卡 / 18W 反向快充）、`s2idle` 离电深度睡眠与基带温控策略。
+- **主线 Linux `7.3.9` + OpenWrt `25.12.7`**：完整适配 `SDX75` 设备树、PCIe Gen3、MPSS 远端处理器、Type-C USB 3.1 双角色（`CDC-NCM` 网卡 / 外接网卡 / 18W 反向快充）、`s2idle` 离电深度睡眠与基带温控策略。
 - **IPAv6.0 + Wi-Fi 7 WDI3 硬件零拷贝加速**：打通主线 `ipa` DDR 硬件 NAT、802.3 头插入与 `ath12k` WDI3 独立硬件环形队列，支持 IPv4 NAT 与 IPv6 路由双栈硬件流表卸载，以及 2.4G / 5G / **6 GHz `320 MHz` (`EHT320`)** 热点并发。
 - **5G 基带深度协同与全栈语音**：原生 `AF_QIPCRTR` 双栈驻网、载波聚合与邻区实时信令解码、锁频/锁小区、双卡槽 IMEI 读取、5G VoNR / VoLTE 高清通话（网页直拨与标准 SIP 分机）及内置 `lpac` eSIM 写卡管理。
 - **`mwrt.me` 默认本机域名与双端自适应控制台**：局域网 DNS 默认将 **`mwrt.me`** 解析至路由器本机 LAN IP（默认 `192.168.0.1`，修改网段后自动同步）；访问根路径自动识别桌面浏览器与手机浏览器，分别进入桌面端轻拟物玻璃后台或 `/u60/` 移动端触屏控制台，并记忆手动切换偏好。
@@ -114,7 +114,7 @@ cd Mwrt-Mu5250
 ```
 
 脚本将依次从源码自动完成：
-1. 拉取并编译 **OpenWrt `v25.12.6`** 基础根文件系统、交叉编译工具链与 `procd` 补丁；
+1. 拉取并编译 **OpenWrt `v25.12.7`** 基础根文件系统、交叉编译工具链与 `procd` 补丁；
 2. 交叉编译静态 `FreeType 2.13.3`、全部 U60 Pro C 守护进程、Slot A Fastboot 防砖补丁工具以及 60 FPS 原生小屏程序；
 3. 交叉编译静态 `qrtr` / `rmtfs` 守护进程并打包 `pycrate` 信令解码运行时；
 4. 下载主线 **Linux `7.3.9`** 源码，打入 `kernel-7.3.9/patches/linux-7.3.9-u60pro-core.patch` 及全部板级驱动/设备树，编译并完成 `AVB_LE` 签名生成 `kernel-7.3.9/mwrt-7.3.9-boot.img`；
@@ -253,10 +253,10 @@ Mwrt 从不改动原厂的 `system_a`（`/dev/mmcblk0p59`）、`system_b`（`/de
 ```text
 ├── kernel-7.3.9/          # 主线 Linux 7.3.9 核心补丁、DTS 设备树、IPA/WDI3/屏幕/电源/音频驱动与签名打包脚本
 ├── boot-dual-slot/        # A/B 双槽引导控制器 (u60-bootctl)、原厂系统钩子与原厂刷机脚本模板
-├── rootfs-overlay/        # Mwrt 25.12.6 文件系统覆盖层、LuCI 玻璃主题、mwrt.me 本机解析与管理视图
+├── rootfs-overlay/        # Mwrt 25.12.7 文件系统覆盖层、LuCI 玻璃主题、mwrt.me 本机解析与管理视图
 ├── native-screen/         # 320x480 60 FPS DRM/KMS 原生触控小屏 UI、开机动画与原厂长按电源菜单插件
 ├── src/                   # QMI 驻网、DIAG/QSH 信令、VoNR/SIP 语音、eSIM 及 Slot A 防砖注入 C 源码
-├── configs/               # OpenWrt 25.12.6 编译配置
+├── configs/               # OpenWrt 25.12.7 编译配置
 ├── patches/               # OpenWrt procd 命名空间与 lpac eUICC 补丁
 ├── scripts/               # 原厂固件提取、全量纯源码交叉编译与原厂刷机包打包脚本
 └── tests/                 # 自动化回归测试套件
