@@ -5855,7 +5855,7 @@ static bool sig_write_status(const SigCapture *cap, const char *path, bool runni
     fprintf(fp, ",\"interleave\":%s", cap->sequential ? "false" : "true");
     if (!running && cap->trace) sig_trace_json(fp, cap->trace);
     fprintf(fp, ",\"capture_profile\":\"%s\",\"idle_wait_us\":%u,\"prewarm_count\":%u,\"prewarm_active\":%s",
-            cap->profile ? cap->profile : "eco", cap->profile ? cap->idle_us : 1500u,
+            cap->profile ? cap->profile : "performance", cap->profile ? cap->idle_us : 10u,
             atomic_load(&cap->prewarm_count), running && atomic_load(&cap->prewarm_active) ? "true" : "false");
     fprintf(fp, ",\"capture_ready\":%s,\"output_bytes\":%llu,",
             cap->ready && running ? "true" : "false", cap->output_bytes);

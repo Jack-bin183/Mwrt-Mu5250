@@ -162,7 +162,7 @@ const sample={count:49,global_gap_samples:73318,global_gap_p50_us:276,global_gap
 renderMetrics(metricsRoot,sample,labels);
 const met=metricsRoot.__metrics, logRow=met.logs.rows[0];
 assert.deepEqual(met.timing.rows[0].cells.map(e=>e.textContent),['全局槽间隔','276','619','19,299','73,318']);
-assert.deepEqual(logRow.cells.map(e=>e.textContent),['B821','48','0','0','—','—']);
+assert.deepEqual(logRow.cells.map(e=>e.textContent),['B821 · NR RRC 空口','48','0','0','—','—']);
 met.detail.open=true;
 renderMetrics(metricsRoot,{...sample,errors:1,diag_enabled:true,diag_delay_p50_ms:-8,diag_delay_p99_ms:9,
   by_log_id:{B821:{diag_observed:4,zlog_matched:4,zlog_missed:0}}},labels);
