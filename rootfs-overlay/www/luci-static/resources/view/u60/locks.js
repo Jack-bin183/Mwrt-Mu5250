@@ -4,9 +4,7 @@
 'require fs';
 'require poll';
 'require ui';
-
-var LTE_BANDS = [ 1, 3, 5, 7, 8, 20, 28, 34, 38, 39, 40, 41 ];
-var NR_BANDS  = [ 1, 3, 5, 8, 20, 28, 38, 40, 41, 77, 78, 79 ];
+'require rpc';
 
 /* Use <div> / <span> instead of <button> or <h3> on custom cards & pills
  * so Argon Theme's global `button { height: ... }` and `.cbi-map h3` rules never clip or distort layout. */
@@ -27,6 +25,28 @@ var LOCKS_CSS = [
 	'.u60-mode-card { box-sizing:border-box; padding:14px 16px; border-radius:12px; border:1.5px solid rgba(148,163,184,0.26); background:rgba(148,163,184,0.05); cursor:pointer; display:flex; flex-direction:column; justify-content:space-between; gap:6px; min-height:74px; transition:all 0.18s ease; user-select:none; }',
 	'.u60-mode-card:hover { border-color:rgba(59,130,246,0.6); background:rgba(59,130,246,0.06); transform:translateY(-1px); }',
 	'.u60-mode-card.is-active { border-color:#3b82f6; background:linear-gradient(135deg, rgba(59,130,246,0.16), rgba(37,99,235,0.07)); box-shadow:0 4px 12px rgba(37,99,235,0.12); }',
+	'.u60-band-rows { display:grid; gap:16px; }',
+	'.u60-band-rows .u60-band-group { margin-top:8px; }',
+	'.u60-band-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }',
+	'.u60-band-extra { border-inline-start:3px solid #ca8a04; padding:4px 12px; display:grid; gap:8px; }',
+	'.u60-band-ro { display:inline-block; border:1px dashed currentColor; padding:4px 10px; border-radius:999px; font-size:13px; font-weight:600; cursor:not-allowed; opacity:0.78; }',
+	'.u60-band-ro-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }',
+	'.u60-band-fold > summary { display:list-item; cursor:pointer; font-weight:600; padding:10px 0; }',
+	'.u60-band-fold > summary:focus-visible { outline:3px solid #0ea5e9; outline-offset:2px; }',
+	'.u60-band-catalog { display:grid; gap:10px; }',
+	'.u60-band-evidence { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }',
+	'.u60-band-evidence .u60-band-ro-row { flex:1 1 220px; }',
+	'.u60-band-evidence > b { font-size:13px; min-width:104px; }',
+	'.u60-band-ro.is-listed { border-style:solid; border-color:rgba(99,102,241,0.48); background:rgba(99,102,241,0.08); cursor:default; opacity:1; }',
+	'.u60-band-ro-row > b { font-size:13px; margin-inline-end:6px; }',
+	'.u60-band-status { font-size:13px; margin:0; line-height:1.6; }',
+	'.u60-band-pill[aria-disabled="true"] { cursor:not-allowed; opacity:0.72; }',
+	'.u60-band-pill:focus-visible { outline:3px solid #0ea5e9; outline-offset:2px; }',
+	'.u60-band-pill.is-mixed { border:2px dashed #ca8a04; opacity:1; background:rgba(202,138,4,.12); }',
+	'.u60-band-pill.is-mixed .u60-band-dot { width:9px; height:3px; background:#ca8a04; }',
+	'.u60-band-pill.is-candidate { border:2px dashed #ca8a04; opacity:1; }',
+	'.u60-band-pill.is-candidate.is-on { background:#92400e; color:white; border:2px solid #92400e; }',
+	'.u60-band-opts { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }',
 	'.u60-band-group { display:flex; flex-wrap:wrap; gap:8px; }',
 	'.u60-band-pill { box-sizing:border-box; display:inline-flex; align-items:center; gap:6px; padding:6px 14px; border-radius:999px; border:1.5px solid rgba(148,163,184,0.38); background:rgba(148,163,184,0.06); font-size:13px; font-weight:700; line-height:1.3; cursor:pointer; user-select:none; opacity:0.65; transition:all 0.15s ease; }',
 	'.u60-band-pill:hover { opacity:0.95; border-color:#3b82f6; }',
@@ -70,31 +90,6 @@ function toastInfo(msg) {
 	}
 }
 
-function parseBandNums(str) {
-	var set = {};
-	if (!str) return set;
-	String(str).split(/[,;\s]+/).forEach(function(tok) {
-		var s = tok.trim();
-		if (!s) return;
-		var m = s.match(/(?:^(?:eutran|nr5g(?:-band)?|band)[-_]?|^[bBnN])?(\d+)$/i);
-		if (m && Number(m[1]) > 0)
-			set[Number(m[1])] = true;
-	});
-	return set;
-}
-
-function bandMapToCsv(map) {
-	return Object.keys(map)
-		.map(function(k) { return Number(k); })
-		.filter(function(n) { return n > 0 && !!map[n]; })
-		.sort(function(a, b) { return a - b; })
-		.join(',');
-}
-
-function bandMapsEqual(a, b) {
-	return bandMapToCsv(a || {}) === bandMapToCsv(b || {});
-}
-
 function parseExecJson(res, fallbackErr) {
 	if (!res || res.code !== 0) {
 		var errOut = (res && (res.stderr || res.stdout)) ? String(res.stderr || res.stdout).trim() : '';
@@ -123,33 +118,537 @@ function parseExecJson(res, fallbackErr) {
 	return j;
 }
 
-function parseCampedBands(m) {
-	var nr = {}, lte = {};
-	var addTok = function(bStr, ratHint) {
-		if (!bStr) return;
-		String(bStr).split(/[+,\s/]+/).forEach(function(part) {
-			var s = part.trim();
-			if (!s) return;
-			var mn = s.match(/^[nN](\d+)/);
-			var mb = s.match(/^[bB](\d+)/);
-			if (mn) { nr[Number(mn[1])] = true; return; }
-			if (mb) { lte[Number(mb[1])] = true; return; }
-			var num = parseInt(s.replace(/[^0-9]/g, ''), 10);
-			if (num > 0) {
-				if (String(ratHint || '').toUpperCase().indexOf('5G') >= 0 || String(ratHint || '').toUpperCase().indexOf('NR') >= 0)
-					nr[num] = true;
-				else
-					lte[num] = true;
-			}
+var RADIO_BUSY = '行動網路設定忙碌中，這次未套用。請稍後重試。';
+
+// These lists are shortcuts for *removing* choices from a draft, never device defaults.
+var BAND_ROWS = [
+	{ key: 'lte', name: '4G LTE', prefix: 'B', common: [1,3,5,7,8,20,28,34,38,39,40,41], local: [1,3,5,8] },
+	{ key: 'nr_sa', name: '5G SA', prefix: 'n', common: [1,3,5,8,20,28,38,40,41,77,78,79], local: [1,28,41,78] },
+	{ key: 'nr_nsa', name: '5G NSA', prefix: 'n', common: [1,3,5,8,20,28,38,40,41,77,78,79], local: [1,28,41,78] }
+];
+var BAND_TTL = 30;
+var queryBands = rpc.declare({ object: 'u60.bands', method: 'status', reject: true, expect: { '': {} } });
+
+function bandList(x, limit, empty) {
+	if (!Array.isArray(x) || (!empty && !x.length) || x.length > limit) return null;
+	var a = [];
+	for (var i = 0; i < x.length; i++) {
+		if (!Number.isInteger(x[i]) || x[i] < 1 || x[i] > limit || a.indexOf(x[i]) >= 0) return null;
+		a.push(x[i]);
+	}
+	return a.sort(function(a, b) { return a - b; });
+}
+
+function minus(a, b) {
+	return a && b ? a.filter(function(x) { return b.indexOf(x) < 0; }) : null;
+}
+
+function equal(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+function recent(ts, seconds) {
+	if (!Number.isSafeInteger(ts) || ts <= 0) return false;
+	var age = Date.now() / 1000 - ts;
+	return age >= -2 && age <= seconds;
+}
+
+// Presentation vocabulary only: accept the same 3G tokens as u60.bands.
+// Missing or unexpected inputs remain unknown, and never enter the LTE/NR draft.
+function labels3G(raw, td) {
+	if (!Array.isArray(raw) || !raw.length || raw.length > (td ? 6 : 13)) return null;
+	var allowed = td ? /^tdscdma-[a-f]$/ :
+		/^wcdma-(?:2100|pcs-1900|dcs-1800|1700-us|850-us|800|2600|900|1700-japan|850-japan|1500|850|1500-japan)$/;
+	var labels = [];
+	for (var i = 0; i < raw.length; i++) {
+		var token = raw[i];
+		if (typeof token !== 'string' || !allowed.test(token) || raw.indexOf(token) !== i) return null;
+		labels.push(td ? 'TD-SCDMA ' + token.slice(-1).toUpperCase() : token.toUpperCase().replace(/-/g, ' '));
+	}
+	return labels;
+}
+
+// A broken token invalidates the editable snapshot. Keep each identifiable
+// capability visible in a separate, read-only catalog, never as command input.
+function dmsCatalog(result, snapshot) {
+	var d = (result && result.data) || {}, source = d.dms_reported || {};
+	var legacy = d.lte_legacy || {};
+	return [ 'lte', 'nr', 'wcdma' ].map(function(family) {
+		var raw = source[family], is3g = family === 'wcdma';
+		var values = [], incomplete = !Array.isArray(raw) || !raw.length ||
+			(family === 'lte' && legacy.dms !== false);
+		if (Array.isArray(raw)) raw.forEach(function(token) {
+			var valid = is3g ? labels3G([ token ]) : bandList([ token ], family === 'lte' ? 256 : 512);
+			if (!valid || values.indexOf(token) >= 0) incomplete = true;
+			else values.push(token);
 		});
+		if (!is3g) values.sort(function(a, b) { return a - b; });
+		var items = values.map(function(token) {
+			var label = is3g ? labels3G([ token ])[0] : (family === 'lte' ? 'B' : 'n') + token;
+			function has(row) { return row ? row.indexOf(is3g ? label : token) >= 0 : null; }
+			var state, detail, listed;
+			if (family === 'nr') {
+				var sa = has(snapshot.rows[1]), nsa = has(snapshot.rows[2]);
+				listed = sa || nsa;
+				if (sa == null || nsa == null) {
+					state = 'partial';
+					detail = (sa == null ? 'SA 未知' : sa ? 'SA 已列' : 'SA 未列') + ' · ' +
+						(nsa == null ? 'NSA 未知' : nsa ? 'NSA 已列' : 'NSA 未列');
+				} else {
+					state = sa && nsa ? 'sa+nsa' : sa ? 'sa' : nsa ? 'nsa' : 'reported-only';
+					detail = sa && nsa ? 'SA+NSA' : sa ? '僅 SA' : nsa ? '僅 NSA' : '僅能力';
+				}
+			} else {
+				listed = is3g ? has(snapshot.g3.nas) : legacy.nas === false ? has(snapshot.rows[0]) : null;
+				state = listed == null ? 'partial' : listed ? 'preferred' : 'reported-only';
+				detail = listed == null ? '偏好未知' : listed ? '偏好' : '僅能力';
+			}
+			return { token: token, label: label, detail: detail, state: state, listed: listed };
+		});
+		return { family: family, name: is3g ? '3G WCDMA' : family === 'lte' ? '4G LTE' : '5G NR',
+			items: items, incomplete: incomplete };
+	});
+}
+
+function bandSnapshot(result) {
+	var d = (result && result.data) || {};
+	var cap = d.dms_reported || {}, pref = d.nas_preferences || {}, rf = d.rf_observed || {};
+	var reported = d.reported_not_in_preferences || {};
+	var s = {
+		ts: d.sampled_at, cached: result && result.cached,
+		dms: [ bandList(cap.lte, 256), bandList(cap.nr, 512) ],
+		rows: [ bandList(pref.lte, 256), bandList(pref.nr_sa, 512), bandList(pref.nr_nsa, 512) ],
+		rf: [ rf.lte === null ? [] : bandList(rf.lte, 256), rf.nr === null ? [] : bandList(rf.nr, 512) ],
+		extra: [ null, null ], reason: '',
+		g3: { nas: labels3G(pref.wcdma), td: labels3G(pref.td_scdma, true) }
 	};
-	addTok(m.band, m.rat);
-	if (Array.isArray(m.carriers)) {
-		m.carriers.forEach(function(cc) {
-			if (cc && cc.band) addTok(cc.band, cc.rat);
+	if (!s.dms.every(Boolean) || !s.rows.every(Boolean))
+		s.reason = 'DMS 或 NAS 清單缺漏、重複或格式異常。不以空值推斷已全選。';
+	else if (!d.lte_legacy || d.lte_legacy.dms !== false || d.lte_legacy.nas !== false)
+		s.reason = '未取得完整 LTE 延伸清單，不能確定所有 LTE 偏好。';
+	else {
+		var nas = [ s.rows[0], s.rows[1].concat(s.rows[2]) ];
+		s.extra = [ minus(s.dms[0], nas[0]), minus(s.dms[1], nas[1]) ];
+		if (minus(nas[0], s.dms[0]).length || minus(nas[1], s.dms[1]).length ||
+		    !equal(s.extra, [ bandList(reported.lte, 256, true), bandList(reported.nr, 512, true) ]))
+			s.reason = '能力與偏好回報不一致，不會裁掉未核對的項目。';
+		else if (!s.rf.every(Boolean) || !(s.rf[0].length + s.rf[1].length) ||
+		         minus(s.rf[0], nas[0]).length || minus(s.rf[1], nas[1]).length)
+			s.reason = '欠缺可核對的駐網回報，或與偏好衝突。';
+	}
+	function modes(a) {
+		var known = [ 'lte', '5gnr', 'umts', 'gsm', 'td-scdma', 'cdma-1x', 'cdma-1xevdo' ];
+		if (!Array.isArray(a) || a.length > known.length) return null;
+		for (var i = 0; i < a.length; i++)
+			if (known.indexOf(a[i]) < 0 || a.indexOf(a[i]) !== i) return null;
+		return a.slice().sort();
+	}
+	s.modes = [ modes(d.mode_preference), modes(d.disabled_modes) ];
+	if (!s.reason && (!s.modes.every(Boolean) || [ 'lte', '5gnr' ].some(function(x) {
+		return s.modes[0].indexOf(x) < 0 || s.modes[1].indexOf(x) >= 0;
+	}))) s.reason = '請確認 LTE 與 5G 均已啟用，且制式回報完整。';
+	if (!result || result.error || typeof s.cached !== 'boolean' || result.ttl !== BAND_TTL ||
+	    !recent(s.ts, BAND_TTL))
+		s.reason = '快照逾時或讀取失敗。請確認時鐘或重新讀取。';
+	return s;
+}
+
+// Use the daemon for context only. Its band strings may be left over from an older poll.
+function bandContext(st) {
+	var m = (st && st.modem) || {}, cell = m.cell_lock || {};
+	// Match u60-modemd decode_iccid_bcd: up to ten octets, internal A-F preserved,
+	// trailing F filler removed. Reject IMSI-* and SIM-* fallback tokens.
+	if (!st || st.ok !== true || !recent(st.ts, 20) || st.airplane_mode !== false ||
+	    m.sim_state !== 'ready' || m.registered !== true || [ 'internal', 'external' ].indexOf(m.current_sim) < 0 ||
+	    typeof m.iccid !== 'string' || !/^[0-9A-F]{14,19}[0-9A-E]$/.test(m.iccid) ||
+	    cell.lte_locked !== false || cell.nr_locked !== false ||
+	    [ '5g_4g', 'auto' ].indexOf(m.mode_pref) < 0) return null;
+	// In-memory comparison only. Never put a card identifier in markup, output or RPC arguments.
+	return [ m.current_sim, m.iccid, m.mode_pref ];
+}
+
+function bandPlan(snapshot, rows, live) {
+	if (snapshot.reason || !Array.isArray(rows) || rows.length !== 3) return null;
+	var args = [], removed = [], added = [];
+	for (var i = 0; i < 3; i++) {
+		var before = snapshot.rows[i], after = bandList(rows[i], i ? 512 : 256);
+		var cap = snapshot.dms[i ? 1 : 0];
+		if (!after || !before || !cap || minus(after, cap).length) return null;
+		var drop = minus(before, after), add = minus(after, before);
+		var observed = snapshot.rf[i ? 1 : 0].concat(live[i ? 1 : 0]);
+		if (drop.some(function(n) { return observed.indexOf(n) >= 0; })) return null;
+		removed.push(drop);
+		added.push(add);
+		args.push(drop.length || add.length ? after.join(',') : 'keep');
+	}
+	// Untouched NR bands may differ. A changed NR band must end up on both lists or neither.
+	for (var j = 1; j <= 2; j++) {
+		var other = rows[3 - j];
+		if (added[j].some(function(n) { return other.indexOf(n) < 0; }) ||
+		    removed[j].some(function(n) { return other.indexOf(n) >= 0; })) return null;
+	}
+	// An opt-in change only adds reported choices. Never replace a working baseline
+	// with new candidates or silently narrow another mode in the same request.
+	var expanding = added.some(function(row) { return row.length > 0; });
+	var shrinking = removed.some(function(row) { return row.length > 0; });
+	if (expanding === shrinking) return null; // neither, or both
+	return { args: args, removed: removed, added: added, expanding: expanding };
+}
+
+function bandLabel(numbers, prefix) {
+	if (!numbers) return '未知';
+	return numbers.map(function(n) { return prefix + n; }).join('、') || '無';
+}
+
+function liveCarriers(m) {
+	var out = [ [], [] ];
+	function add(token) {
+		var match = /^(b|eutran-|n|nr5g-)([1-9][0-9]{0,2})$/i.exec(token);
+		if (!match) return;
+		var group = /^n/i.test(match[1]) ? 1 : 0;
+		var n = Number(match[2]);
+		if (n <= (group ? 512 : 256) && out[group].indexOf(n) < 0) out[group].push(n);
+	}
+	String(m.band || '').split(/[+,\s/]+/).forEach(add);
+	if (Array.isArray(m.carriers)) m.carriers.forEach(function(c) { if (c) add(c.band); });
+	return out;
+}
+
+// Explicit, one-shot contract: read before confirm, send at most once, and read back once.
+// No timers can send a write. A stale or partial result never becomes a default mask.
+function bandEditor(page, available, result, st) {
+	var section = E('div', { 'class': 'cbi-section u60-lk-sec', 'id': 'u60-local-bands' });
+	var list = E('div', { 'class': 'u60-band-rows' });
+	var catalog = E('div', {}), legacy = E('div', {});
+	var status = E('p', { 'class': 'u60-band-status', 'aria-live': 'polite' });
+	var stamp = E('p', { 'class': 'u60-lk-sub' });
+	var busy = false, invalid = '', version = 0, last, identity, draft, live, pills = [];
+	var previous = null, counts = [];
+	var api = { root: section, observe: observe, invalidate: invalidate };
+	var refresh = button('重新讀取', 'neutral', reload);
+	var all = button('全選本機偏好', 'neutral', function() { preset(null); });
+	var undo = button('還原這次勾選', 'neutral', undoLast);
+	var common = button('常用頻段預設', 'neutral', function() { preset('common'); });
+	var local = button('中國大陸主力預設', 'neutral', function() { preset('local'); });
+	var apply = button('核對並套用', 'save', review);
+	var note = '橙色虛線表示可新增的頻段。全選與預設只影響原有偏好。';
+	function button(label, kind, fn) {
+		return E('button', { 'type': 'button', 'class': 'cbi-button cbi-button-' + kind, 'click': fn }, [ label ]);
+	}
+	function line(text) { return E('p', { 'class': 'u60-lk-sub' }, [ text ]); }
+	function active() { return section.isConnected !== false && page.bandPanel === api; }
+	function blocked() {
+		return busy || invalid || !available || L.hasViewPermission() !== true || page.simPending || page.operatorChecking;
+	}
+	function canUse(fresh) {
+		return active() && !invalid && identity && equal(bandContext(fresh), identity) &&
+			!page.simPending && !page.operatorChecking && L.hasViewPermission() === true;
+	}
+	function paint(message) {
+		var disabled = !!blocked(), plan = bandPlan(last, draft, live);
+		refresh.disabled = busy;
+		all.disabled = common.disabled = local.disabled = disabled;
+		undo.disabled = disabled || !previous;
+		counts[0].textContent = '4G LTE · NAS 偏好 ' + (last.rows[0] ?
+			last.rows[0].length + ' 個 · 已勾選 ' + draft[0].length : '未知');
+		counts[1].textContent = '5G NR（SA + NSA） · ' + [ 1, 2 ].map(function(i) {
+			return (i === 1 ? 'SA ' : 'NSA ') + (last.rows[i] ? last.rows[i].length + ' → ' + draft[i].length : '未知');
+		}).join(' · ');
+		apply.disabled = disabled || !plan;
+		pills.forEach(function(x) {
+			var state = choice(draft, x.row, x.band), selected = state === 'on';
+			var mixed = state === 'sa' || state === 'nsa';
+			var observed = protectedChoice(x.row, x.band);
+			var label = (x.row ? 'n' : 'B') + x.band;
+			if (mixed) label += ' · 僅 ' + state.toUpperCase();
+			x.text.textContent = label;
+			x.el.classList.toggle('is-on', selected);
+			x.el.classList.toggle('is-mixed', mixed);
+			x.el.classList.toggle('is-camped', observed);
+			x.el.setAttribute('aria-checked', mixed ? 'mixed' : String(selected));
+			x.el.setAttribute('aria-label', (x.row ? '5G SA + NSA ' : '4G LTE ') + label +
+				(observed ? '，目前載波，保留原狀' : mixed ? '，勾選會新增另一模式' : x.optIn ? '，可新增' : ''));
+			x.el.setAttribute('aria-disabled', String(disabled || observed));
+			x.el.setAttribute('tabindex', disabled || observed ? '-1' : '0');
+		});
+		if (message != null) status.textContent = message;
+	}
+	function invalidate(why) {
+		version++;
+		invalid = why || '網路狀態已改變，請重新讀取後再編輯。';
+		paint(invalid);
+	}
+	function observe(fresh) {
+		if (busy || invalid) return;
+		if (!identity || !equal(identity, bandContext(fresh)) || page.simPending) return invalidate();
+		live = liveCarriers(fresh.modem);
+		paint();
+	}
+	function protectedBand(i, n) {
+		var k = i ? 1 : 0;
+		return !!(last.rows[i] && last.rows[i].indexOf(n) >= 0 &&
+			((last.rf[k] || []).indexOf(n) >= 0 || live[k].indexOf(n) >= 0));
+	}
+	function protectedChoice(i, n) {
+		return protectedBand(i, n) || (i === 1 && protectedBand(2, n));
+	}
+	function choice(rows, i, n) {
+		var first = rows[i].indexOf(n) >= 0;
+		if (i === 1) {
+			var second = rows[2].indexOf(n) >= 0;
+			if (first !== second) return first ? 'sa' : 'nsa';
+		}
+		return first ? 'on' : 'off';
+	}
+	function undoLast() {
+		if (blocked() || !previous) return;
+		// If a carrier appeared since editing, keep it even when undoing.
+		draft = last.rows.map(function(row, i) {
+			return row.filter(function(n) { return previous[i].indexOf(n) >= 0 || protectedBand(i, n); });
+		});
+		previous = null;
+		paint('已還原上一次勾選並保留目前載波。');
+	}
+	function remember() { previous = draft.map(function(row) { return row.slice(); }); }
+	function preset(key) {
+		if (blocked()) return;
+		var next = last.rows.map(function(row, i) {
+			return row.filter(function(n) {
+				return !key || BAND_ROWS[i][key].indexOf(n) >= 0 || protectedBand(i, n);
+			});
+		});
+		if (!next[0].length) next[0] = last.rows[0].slice();
+		// A preset must not leave a combined NR choice half-cleared to avoid an empty mode.
+		if (!next[1].length || !next[2].length) {
+			next[1] = last.rows[1].slice(); next[2] = last.rows[2].slice();
+		}
+		if (!equal(next, draft)) { remember(); draft = next; }
+		paint(key ? '僅變更草稿，已保留目前載波。若 SA 或 NSA 會清空，兩者均保留原偏好。' :
+			'已還原本次 LTE、SA、NSA 的各自偏好，不會補選另一模式。未寫入數據機。');
+	}
+	function makePill(i, n, candidate) {
+		// One checkbox changes exactly this band, not either mode’s other preferences.
+		var origin = last, initial = choice(last.rows, i, n), optIn = initial !== 'on';
+		function toggle() {
+			if (origin !== last || blocked() || !active() || protectedChoice(i, n)) return;
+			var enable = choice(draft, i, n) !== 'on';
+			var next = draft.map(function(row) { return row.slice(); });
+			(i ? [ 1, 2 ] : [ 0 ]).forEach(function(j) {
+				var where = next[j].indexOf(n);
+				if (enable && where < 0) next[j].push(n);
+				if (!enable && where >= 0) next[j].splice(where, 1);
+				next[j].sort(function(a, b) { return a - b; });
+			});
+			// When removal would clear a mode or conflict with other additions, a second
+			// click still cancels this one addition and keeps all unrelated draft edits.
+			if (!enable && (initial === 'sa' || initial === 'nsa') && next.some(function(row, j) {
+				return !row.length || minus(row, last.rows[j]).length;
+			})) {
+				var j = initial === 'sa' ? 1 : 2;
+				next[j] = draft[j].slice();
+				remember(); draft = next;
+				return paint('已取消這個頻段的補選，保留原有模式及其他草稿。每個模式須至少保留一項，新增與移除不能同時套用。');
+			}
+			if (next.some(function(row) { return !row.length; })) return paint('LTE、SA、NSA 各至少保留一個頻段。');
+			var plan = bandPlan(last, next, live);
+			if (!plan && !equal(next, last.rows))
+				return paint('新增與移除須分次處理，載波不能移除。可按「全選本機偏好」清除草稿。');
+			remember(); draft = next;
+			paint(!plan ? '尚未變更，未送出設定。' : plan.expanding ?
+				'已加入草稿，按「核對並套用」儲存。' : note);
+		}
+		var text = E('span', {});
+		var pill = E('span', { 'role': 'checkbox', 'class': 'u60-band-pill' + (optIn ? ' is-candidate' : ''),
+			'data-candidate': candidate ? 'true' : 'false', 'data-band': String(n), 'data-family': i ? 'nr' : 'lte',
+			'data-origin': initial, 'click': toggle, 'keydown': function(ev) {
+				if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); if (!ev.repeat) toggle(); }
+			} }, [ E('span', { 'class': 'u60-band-dot' }), text ]);
+		pills.push({ row: i, band: n, el: pill, text: text, optIn: optIn });
+		return pill;
+	}
+	function readonlyRow(label, values, reason) {
+		// Non-interactive and deliberately separate from pills, command arguments and draft.
+		var children = [ E('b', {}, [ label ]) ];
+		if (!values || !values.length) children.push(E('span', {}, [ values ? '無' : '未取得完整資料' ]));
+		else values.forEach(function(value) {
+			children.push(E('span', { 'class': 'u60-band-ro', 'aria-disabled': 'true',
+				'title': reason, 'aria-label': value + '：' + reason }, [ value ]));
+		});
+		return E('div', { 'class': 'u60-band-ro-row' }, children);
+	}
+	function capabilityRows(next) {
+		var children = [
+			line('此表顯示數據機回報的能力。請在上方選取頻段。'),
+			line('5G 只有一份共用能力；SA／NSA 標示取自各自偏好，不代表兩種模式都可用。')
+		];
+		dmsCatalog(next, last).forEach(function(group) {
+			var title = group.name + ' · ' + (group.items.length ? group.items.length + ' 個' : '未知');
+			if (group.incomplete) title += '（回報不完整）';
+			var tags = group.items.map(function(item) {
+				var text = item.label + ' · ' + item.detail;
+				return E('span', { 'class': 'u60-band-ro' + (item.listed ? ' is-listed' : ''),
+					'data-dms-family': group.family, 'data-dms-band': String(item.token),
+					'data-dms-state': item.state, 'aria-disabled': 'true',
+					'title': '此表不更動設定。選項以上方本機偏好欄為準。' }, [ text ]);
+			});
+			children.push(E('div', { 'class': 'u60-band-evidence' }, [
+				E('b', {}, [ title ]), E('div', { 'class': 'u60-band-ro-row' }, tags)
+			]));
+		});
+		return E('div', { 'class': 'u60-band-extra u60-band-catalog' }, children);
+	}
+	function legacyRows() {
+		var g = last.g3, reason = '現有頻段設定介面不支援寫入 3G。';
+		return E('div', { 'class': 'u60-band-extra' }, [
+			E('strong', {}, [ '3G 偏好（NAS，唯讀）' ]), line(reason),
+			readonlyRow('WCDMA 偏好', g.nas, reason),
+			readonlyRow('TD-SCDMA 偏好', g.td, '此介面沒有 TD-SCDMA 能力清單。'),
+			line('TD-SCDMA 只提供偏好，未回報不等於不支援。')
+		]);
+	}
+	function install(next, current, message) {
+		version++;
+		last = bandSnapshot(next);
+		identity = bandContext(current);
+		live = liveCarriers(current.modem || {});
+		draft = last.rows.map(function(a) { return (a || []).slice(); });
+		invalid = !available ? '無法取得頻段資料，請確認讀取權限或稍後再試。' : last.reason ||
+			(!identity ? '請確認已駐網、沒有鎖定小區、SIM 身分與時間有效，並啟用 4G／5G 自動模式。' : '');
+		previous = null;
+		pills = []; counts = [];
+		var groups = [ 0, 1 ].map(function(i) {
+			counts[i] = E('strong', {});
+			var rowNodes = [ counts[i] ];
+			if (i) {
+				rowNodes.push(line('半選表示只有標示的模式。點一下可加入另一模式，保留半選則維持原設定。'));
+				if (!last.rows[1] || !last.rows[2]) {
+					rowNodes.push(line('SA 或 NSA 偏好不完整，暫不合併。請重新讀取。'));
+					return E('div', {}, rowNodes);
+				}
+			}
+			var union = i ? draft[1].concat(minus(draft[2], draft[1])).sort(function(a,b) { return a - b; }) : draft[0];
+			rowNodes.push(E('div', { 'class': 'u60-band-group' }, union.map(function(n) { return makePill(i, n, false); })));
+			var additions = !last.reason && minus(last.dms[i], union);
+			if (additions && additions.length) {
+				var hint = i ? '可新增的 5G 頻段（SA／NSA 共用）' :
+					'可新增的 LTE 頻段';
+				rowNodes.push(E('div', { 'class': 'u60-band-opts' }, [ line(hint) ].concat(
+					additions.map(function(n) { return makePill(i, n, true); }))));
+			}
+			return E('div', {}, rowNodes);
+		});
+		dom.content(list, groups);
+		dom.content(catalog, [ capabilityRows(next) ]);
+		dom.content(legacy, [ legacyRows() ]);
+		stamp.textContent = (recent(last.ts, BAND_TTL) ?
+			(last.cached ? '快取' : '取樣') + ' ' + new Date(last.ts * 1000).toLocaleString() + '。' : '') +
+			'綠色為觀測到的載波，不能取消。5G 數字為原有偏好 → 草稿數量。';
+		paint(message || invalid || (L.hasViewPermission() === true ? note : '此帳號僅可查看。'));
+	}
+	function sample() {
+		return page.fetchState().then(function(before) {
+			var context = bandContext(before);
+			return queryBands().then(function(r) {
+				return page.fetchState().then(function(state) {
+					if (!equal(context, bandContext(state))) throw new Error('context_changed');
+					return { result: r, state: state };
+				});
+			});
 		});
 	}
-	return { nr: nr, lte: lte };
+	function reload() {
+		if (busy) return;
+		busy = true; paint('正在核對本機偏好…');
+		return sample().then(function(x) { available = !!x.result; install(x.result, x.state); })
+			.catch(function() { install(null, {}); }).finally(function() { busy = false; paint(); });
+	}
+	function review() {
+		if (blocked() || !active() || !bandPlan(last, draft, live)) return;
+		busy = true; paint('正向數據機核對偏好；尚未寫入。');
+		var number = version;
+		return sample().then(function(x) {
+			var direct = bandSnapshot(x.result);
+			if (version !== number || !canUse(x.state) || direct.reason ||
+			    !equal(direct.rows, last.rows) || !equal(direct.dms, last.dms) || !equal(direct.modes, last.modes))
+				return invalidate('資料不完整或 SIM、制式、偏好有變，未送出。請重新讀取。');
+			if (direct.cached || direct.ts <= last.ts)
+				return paint('仍在 30 秒快取期內，請稍後再按「核對並套用」。草稿已保留，不會自動送出。');
+			var plan = bandPlan(direct, draft, liveCarriers(x.state.modem));
+			if (!plan) return invalidate('載波或偏好已改變，未送出。請重新讀取。');
+			var used = false;
+			var confirm = button(plan.expanding ? '確認永久新增' : '確認永久縮減', 'save', function() {
+				if (used || blocked() || !active() || version !== number) return;
+				used = true; ui.hideModal();
+				busy = true; paint('送出前最後核對中…');
+				return page.fetchState().then(function(current) {
+					if (number !== version || !canUse(current) || !recent(direct.ts, 12) ||
+					    !equal(plan, bandPlan(direct, draft, liveCarriers(current.modem))))
+						return invalidate('確認已逾時或狀態改變，未送出。請重新核對。');
+					return send(plan, direct);
+				}).catch(function() {
+					invalidate('未能確認結果，請重新讀取。沒有自動重送。');
+				}).finally(function() { if (!waiting) { busy = false; paint(); } });
+			});
+			ui.showModal('永久變更頻段偏好？', [
+				line('可能短暫中斷連線，且重啟後仍有效。' + (plan.expanding ?
+					'新增頻段會保留原有偏好。' :
+					'移除後仍可從本機回報的頻段中重新選取。')),
+				line(plan.added[1].length || plan.added[2].length ?
+					'NR 能力不分 SA／NSA。新增的頻段會套用至兩個模式。' : '未變更的欄位不會送出。'),
+				E('ul', {}, (plan.expanding ? plan.added : plan.removed).map(function(a, i) {
+					return E('li', {}, [ BAND_ROWS[i].name + '：' + (a.length ?
+						(plan.expanding ? '新增 ' : '移除 ') + bandLabel(a, BAND_ROWS[i].prefix) : '不變') ]);
+				})),
+				E('div', { 'class': 'right' }, [ button('取消', 'neutral', function() { used = true; ui.hideModal(); }), confirm ])
+			]);
+		}).catch(function() { invalidate('核對失敗，未送出。請重新讀取。'); })
+			.finally(function() { busy = false; paint(); });
+	}
+	var waiting = false;
+	function send(plan, direct) {
+		version++;
+		return fs.exec('/usr/bin/u60-ctl', [ 'set-bands' ].concat(plan.args)).then(function(res) {
+			var ack;
+			try { ack = JSON.parse((res && res.stdout) || '{}'); } catch (e) {}
+			if (ack && ack.ok === false && ack.error === 'radio_busy') return invalidate(RADIO_BUSY);
+			if (ack && ack.ok === false && typeof ack.error === 'string' && /^QMI protocol error/i.test(ack.error))
+				return invalidate('數據機拒絕這次設定。請重新讀取確認偏好；不會自動重送。');
+			if (!res || res.code !== 0 || !ack || ack.ok !== true)
+				return invalidate('未取得有效受理回覆，結果未確認。請重新讀取；不會自動重送。');
+			waiting = true;
+			paint('數據機已受理，等待回讀。約 31 秒後只讀核對一次，請保持此頁開啟。');
+			window.setTimeout(function() {
+				if (!active()) return;
+				return sample().then(function(x) {
+					var readback = bandSnapshot(x.result);
+					if (!canUse(x.state) || readback.reason || readback.cached || readback.ts < direct.ts + BAND_TTL ||
+					    !equal(readback.dms, direct.dms) || !equal(readback.modes, direct.modes))
+						return invalidate('回讀不完整、仍是快取或狀態改變，結果未確認。請重新讀取；不會重送。');
+					if (!equal(readback.rows, draft))
+						return invalidate('數據機已受理，但三欄回讀與送出偏好不符，未確認生效。請重新讀取；不會重送。');
+					install(x.result, x.state, '已核對三欄 NAS 偏好。');
+				}).catch(function() { invalidate('回讀失敗，結果未確認。不會自動重送。'); })
+					.finally(function() { waiting = busy = false; paint(); });
+			}, (BAND_TTL + 1) * 1000);
+		});
+	}
+	section.appendChild(E('div', { 'class': 'u60-lk-sec-hdr' }, [
+		E('div', { 'class': 'u60-lk-sec-title' }, [ '全頻段選擇' ]),
+		refresh
+	]));
+	section.appendChild(line('清單依本機數據機回報顯示。'));
+	section.appendChild(stamp);
+	section.appendChild(E('div', { 'class': 'u60-band-actions' }, [ all, undo, common, local ]));
+	section.appendChild(list);
+	section.appendChild(E('div', { 'class': 'u60-band-actions' }, [ apply ]));
+	section.appendChild(status);
+	// Keep the native disclosure and focus intact across new samples.
+	section.appendChild(E('div', { 'class': 'u60-band-rows' }, [
+		E('details', { 'class': 'u60-band-fold' }, [
+			E('summary', {}, [ '本機回報的全部能力（DMS，唯讀）' ]), catalog
+		]),
+		legacy
+	]));
+	install(result, st);
+	return api;
 }
 
 function inferBandByRatArfcn(rat, arfcn) {
@@ -204,7 +703,12 @@ return view.extend({
 	},
 
 	load: function() {
-		return Promise.all([ this.fetchState(), this.fetchApnCfg() ]);
+		var self = this;
+		// rpcd enforces the dedicated read-only u60.bands ACL. A denial must
+		// not hide the existing SIM, APN or PLMN controls on this route.
+		var inventory = L.resolveDefault(queryBands(), null);
+		return Promise.all([ inventory.then(function() { return self.fetchState(); }),
+			this.fetchApnCfg(), inventory.then(Boolean), inventory ]);
 	},
 
 	buildOperatorSection: function() {
@@ -422,37 +926,7 @@ return view.extend({
 						? E('span', {}, [ ' · RSRP ', E('b', {}, [ m.rsrp + ' dBm' ]), ' / SINR ', E('b', {}, [ (m.sinr != null ? m.sinr : '--') + ' dB' ]) ])
 						: ''
 				])
-			]),
-			E('button', {
-				'type': 'button',
-				'class': 'cbi-button cbi-button-reset',
-				'click': function() {
-					ui.showModal('恢复默认全频段并解除小区锁定？', [
-						E('p', {}, [ '该操作将清除所有 LTE / 5G 物理小区锁定规则，并将 4G / 5G SA / 5G NSA 频段掩码恢复为出厂默认全频段配置。' ]),
-						E('div', { 'class': 'right', 'style': 'display:flex;justify-content:flex-end;gap:8px;' }, [
-							E('button', { 'class': 'btn', 'click': ui.hideModal }, [ '取消' ]),
-							E('button', {
-								'class': 'btn cbi-button-action important',
-								'click': function() {
-									ui.hideModal();
-									toastInfo('正在发送恢复默认全频段与解除小区锁定指令...');
-									return fs.exec('/usr/bin/u60-ctl', [ 'reset-locks' ]).then(function(res) {
-										parseExecJson(res, '恢复默认全频段或解除小区锁定失败');
-										toastInfo('已受理恢复默认全频段与解锁指令，正在刷新驻留状态...');
-										window.setTimeout(function() {
-											fs.exec('/usr/bin/u60-ctl', [ 'refresh' ]).finally(function() {
-												self.refreshAllFromState(true);
-											});
-										}, 3500);
-									}).catch(function(err) {
-										ui.addNotification(null, E('p', '恢复默认配置失败：' + (err && err.message ? err.message : err)), 'warning');
-									});
-								}
-							}, [ '确认恢复' ])
-						])
-					]);
-				}
-			}, [ '恢复默认全频段并解锁小区' ])
+			])
 		];
 	},
 
@@ -513,6 +987,7 @@ return view.extend({
 								'class': 'btn cbi-button-action important',
 								'click': function() {
 									ui.hideModal();
+									if (self.bandPanel) self.bandPanel.invalidate();
 									self.simPending = true;
 									self.simTarget = item.key;
 									self.updateLiveRegions(st);
@@ -613,6 +1088,7 @@ return view.extend({
 		var self = this;
 		toastInfo('正在发送解除物理小区锁定指令...');
 		var waitMs = (cl && cl.lte_locked) ? 4500 : 2500;
+		if (self.bandPanel) self.bandPanel.invalidate();
 		return fs.exec('/usr/bin/u60-ctl', [ 'unlock-cell' ]).then(function(res) {
 			parseExecJson(res, '解除物理小区锁定未获确认');
 			toastInfo('已受理解除小区锁定指令，正在等待基带刷新驻留状态...');
@@ -681,20 +1157,7 @@ return view.extend({
 			if (tag) tag.style.display = isCur ? 'inline-block' : 'none';
 		});
 
-		var camped = parseCampedBands(m);
-		document.querySelectorAll('.u60-nr-pill').forEach(function(el) {
-			var b = Number(el.getAttribute('data-band'));
-			el.classList.toggle('is-camped', !!camped.nr[b]);
-		});
-		document.querySelectorAll('.u60-lte-pill').forEach(function(el) {
-			var b = Number(el.getAttribute('data-band'));
-			el.classList.toggle('is-camped', !!camped.lte[b]);
-		});
-
-		var campMeta = document.getElementById('u60-lk-camp-meta');
-		if (campMeta) {
-			campMeta.textContent = (m.band || '--') + ' (' + (m.bandwidth_mhz || 0) + ' MHz)';
-		}
+		if (this.bandPanel) this.bandPanel.observe(st);
 
 		var apnLiveEl = document.getElementById('u60-apn-live-meta');
 		if (apnLiveEl) {
@@ -714,26 +1177,7 @@ return view.extend({
 		return this.fetchState().then(function(st) {
 			self.lastState = st;
 			self.updateLiveRegions(st);
-			if (syncBandSelection) {
-				var m = st.modem || {};
-				var activeLte = parseBandNums(m.lte_bands || '');
-				var activeSa  = parseBandNums(m.nr_sa_bands || '');
-				var activeNsa = parseBandNums(m.nr_nsa_bands || '');
-				self.bandBaseline = { lte: activeLte, sa: activeSa, nsa: activeNsa };
-				self.nrPresetApplied = false;
-				var hasLteBase = Object.keys(activeLte).length > 0;
-				var hasSaBase  = Object.keys(activeSa).length > 0;
-				document.querySelectorAll('.u60-nr-pill').forEach(function(el) {
-					var b = Number(el.getAttribute('data-band'));
-					var on = hasSaBase ? !!activeSa[b] : false;
-					el.classList.toggle('is-on', on);
-				});
-				document.querySelectorAll('.u60-lte-pill').forEach(function(el) {
-					var b = Number(el.getAttribute('data-band'));
-					var on = hasLteBase ? !!activeLte[b] : false;
-					el.classList.toggle('is-on', on);
-				});
-			}
+			if (syncBandSelection && self.bandPanel) self.bandPanel.invalidate();
 		});
 	},
 
@@ -747,13 +1191,6 @@ return view.extend({
 		var cl = m.cell_lock || {};
 		var curMode = m.mode_pref || 'auto';
 		var hasIntSim = !!(m.has_internal_sim || st.has_internal_sim);
-
-		var activeLte = parseBandNums(m.lte_bands || '');
-		var activeSa  = parseBandNums(m.nr_sa_bands || '');
-		var activeNsa = parseBandNums(m.nr_nsa_bands || '');
-		this.bandBaseline = { lte: activeLte, sa: activeSa, nsa: activeNsa };
-		this.nrPresetApplied = false;
-		var camped    = parseCampedBands(m);
 
 		var body = E('div', { 'class': 'u60-lk-body' }, [
 			E('div', { 'id': 'u60-lk-hero', 'class': 'u60-lk-hero' }, this.buildHeroContent(st))
@@ -800,6 +1237,7 @@ return view.extend({
 				'data-mode': item[0],
 				'click': function() {
 					toastInfo('正在切换网络制式：' + item[1] + '...');
+					if (self.bandPanel) self.bandPanel.invalidate();
 					return fs.exec('/usr/bin/u60-ctl', [ 'set-mode', item[0] ]).then(function(res) {
 						var reply = JSON.parse((res && res.stdout) || '{}');
 						if (!res || res.code !== 0 || !reply.ok)
@@ -1079,177 +1517,10 @@ return view.extend({
 		]);
 		body.appendChild(apnSec);
 
-		// 2. Interactive Band Lock
-		var makeBandPills = function(bands, prefix, activeMap, campedMap, clsName) {
-			var box = E('div', { 'class': 'u60-band-group' });
-			var hasBase = Object.keys(activeMap).length > 0;
-			bands.forEach(function(b) {
-				var isOn = hasBase ? !!activeMap[b] : false;
-				var isCamp = !!campedMap[b];
-				var pill = E('span', {
-					'role': 'checkbox',
-					'tabindex': '0',
-					'class': 'u60-band-pill ' + clsName + (isOn ? ' is-on' : '') + (isCamp ? ' is-camped' : ''),
-					'data-band': String(b),
-					'title': isCamp ? ('当前正在驻留/聚合频段 ' + prefix + b) : ('点击启用或禁用 ' + prefix + b),
-					'click': function() {
-						pill.classList.toggle('is-on');
-					}
-				}, [
-					E('span', { 'class': 'u60-band-dot' }),
-					E('span', {}, [ prefix + b ])
-				]);
-				box.appendChild(pill);
-			});
-			return box;
-		};
-
-		var visLteMap = {}, visNrMap = {};
-		LTE_BANDS.forEach(function(b) { visLteMap[b] = true; });
-		NR_BANDS.forEach(function(b) { visNrMap[b] = true; });
-
-		var bandSec = E('div', { 'class': 'cbi-section u60-lk-sec' }, [
-			E('div', { 'class': 'u60-lk-sec-hdr' }, [
-				E('div', { 'class': 'u60-lk-sec-title' }, [ '4G LTE / 5G NR 频段锁定' ]),
-				E('div', { 'style': 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;opacity:0.84;' }, [
-					E('span', {}, [ '当前主载波：', E('b', { 'id': 'u60-lk-camp-meta' }, [ (m.band || '--') + ' (' + (m.bandwidth_mhz || 0) + ' MHz)' ]) ]),
-					E('span', { 'style': 'display:inline-flex;align-items:center;gap:5px;' }, [
-						E('span', { 'style': 'width:7px;height:7px;border-radius:50%;background:#10b981;display:inline-block;' }),
-						'绿框绿点代表当前驻留/聚合频段'
-					])
-				])
-			]),
-			E('div', { 'style': 'font-weight:700;font-size:13px;' }, [ '5G NR 频段（自动保留未展示频段与独立 NSA 偏好）' ]),
-			makeBandPills(NR_BANDS, 'n', activeSa, camped.nr, 'u60-nr-pill'),
-			E('div', { 'style': 'font-weight:700;font-size:13px;margin-top:4px;' }, [ '4G LTE 频段' ]),
-			makeBandPills(LTE_BANDS, 'B', activeLte, camped.lte, 'u60-lte-pill'),
-			E('div', { 'style': 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:4px;' }, [
-				E('button', {
-					'type': 'button',
-					'class': 'cbi-button cbi-button-save',
-					'click': function() {
-						var base = self.bandBaseline || { lte: {}, sa: {}, nsa: {} };
-						var hasLteBase = Object.keys(base.lte || {}).length > 0;
-						var hasSaBase  = Object.keys(base.sa || {}).length > 0;
-						var hasNsaBase = Object.keys(base.nsa || {}).length > 0;
-						if (!hasLteBase && !hasSaBase && !hasNsaBase) {
-							ui.addNotification(null, E('p', '当前尚未读取到基带现有频段掩码，已停止套用以免覆盖原有频段偏好。请等待状态刷新后再试。'), 'warning');
-							return;
-						}
-
-						var selNrMap = {}, selLteMap = {};
-						document.querySelectorAll('.u60-nr-pill.is-on').forEach(function(el) {
-							var b = Number(el.getAttribute('data-band'));
-							if (b > 0) selNrMap[b] = true;
-						});
-						document.querySelectorAll('.u60-lte-pill.is-on').forEach(function(el) {
-							var b = Number(el.getAttribute('data-band'));
-							if (b > 0) selLteMap[b] = true;
-						});
-
-						var lteVisChanged = hasLteBase && LTE_BANDS.some(function(b) { return !!selLteMap[b] !== !!base.lte[b]; });
-						var nrVisChanged  = hasSaBase  && NR_BANDS.some(function(b) { return !!selNrMap[b] !== !!base.sa[b]; });
-
-						if ((!hasLteBase && Object.keys(selLteMap).length > 0) || (!hasSaBase && Object.keys(selNrMap).length > 0)) {
-							ui.addNotification(null, E('p', '部分频段列表基线缺漏，无法安全合并未展示频段，请刷新页面后再试。'), 'warning');
-							return;
-						}
-
-						if (!lteVisChanged && !nrVisChanged && !self.nrPresetApplied) {
-							toastInfo('频段勾选未发生变更，已保持基带现有 LTE / SA / NSA 频段偏好');
-							return;
-						}
-
-						var nextLteMap = {};
-						Object.keys(base.lte || {}).forEach(function(k) {
-							var b = Number(k);
-							if (b > 0 && !visLteMap[b]) nextLteMap[b] = true;
-						});
-						LTE_BANDS.forEach(function(b) { if (selLteMap[b]) nextLteMap[b] = true; });
-
-						var nextSaMap = {};
-						Object.keys(base.sa || {}).forEach(function(k) {
-							var b = Number(k);
-							if (b > 0 && !visNrMap[b]) nextSaMap[b] = true;
-						});
-						NR_BANDS.forEach(function(b) { if (selNrMap[b]) nextSaMap[b] = true; });
-
-						var nextNsaMap = {};
-						if (hasNsaBase) {
-							Object.keys(base.nsa).forEach(function(k) {
-								var b = Number(k);
-								if (b > 0 && (!visNrMap[b] || !self.nrPresetApplied))
-									nextNsaMap[b] = true;
-							});
-							NR_BANDS.forEach(function(b) {
-								if (self.nrPresetApplied) {
-									if (selNrMap[b]) nextNsaMap[b] = true;
-								} else if (!!selNrMap[b] !== !!base.sa[b]) {
-									if (selNrMap[b]) nextNsaMap[b] = true;
-									else delete nextNsaMap[b];
-								}
-							});
-						}
-
-						var lteArg = (!bandMapsEqual(nextLteMap, base.lte)) ? bandMapToCsv(nextLteMap) : 'keep';
-						var saArg  = (!bandMapsEqual(nextSaMap, base.sa))   ? bandMapToCsv(nextSaMap)  : 'keep';
-						var nsaArg = (hasNsaBase && (nrVisChanged || self.nrPresetApplied) && !bandMapsEqual(nextNsaMap, base.nsa))
-							? bandMapToCsv(nextNsaMap)
-							: 'keep';
-
-						if ((lteArg === '') || (saArg === '') || (nsaArg === '')) {
-							ui.addNotification(null, E('p', '每一类工作制式请至少保留一个可用频段（若只需纯 5G SA 或纯 4G，请在上方切换首选网络制式）'), 'warning');
-							return;
-						}
-						if (lteArg === 'keep' && saArg === 'keep' && nsaArg === 'keep') {
-							toastInfo('频段配置未发生变更，无需写入');
-							return;
-						}
-
-						toastInfo('正在写入 QMI NAS 频段掩码...');
-						return fs.exec('/usr/bin/u60-ctl', [ 'set-bands', lteArg, saArg, nsaArg ]).then(function(res) {
-							parseExecJson(res, '频段掩码写入失败');
-							if (lteArg !== 'keep') base.lte = nextLteMap;
-							if (saArg !== 'keep')  base.sa  = nextSaMap;
-							if (nsaArg !== 'keep') base.nsa = nextNsaMap;
-							self.bandBaseline = base;
-							self.nrPresetApplied = false;
-							toastInfo('频段配置已生效：LTE=[' + lteArg + '] · SA=[' + saArg + '] · NSA=[' + nsaArg + ']');
-							window.setTimeout(function() { self.refreshAllFromState(true); }, 1800);
-						}).catch(function(err) {
-							ui.addNotification(null, E('p', '频段配置失败：' + (err && err.message ? err.message : err)), 'warning');
-						});
-					}
-				}, [ '应用频段配置' ]),
-				E('button', {
-					'type': 'button',
-					'class': 'cbi-button cbi-button-neutral',
-					'click': function() {
-						self.nrPresetApplied = true;
-						document.querySelectorAll('.u60-nr-pill, .u60-lte-pill').forEach(function(el) { el.classList.add('is-on'); });
-					}
-				}, [ '全选常用频段' ]),
-				E('button', {
-					'type': 'button',
-					'class': 'cbi-button cbi-button-neutral',
-					'click': function() {
-						self.nrPresetApplied = true;
-						var goldNr = { 1: 1, 28: 1, 41: 1, 78: 1 };
-						var goldLte = { 1: 1, 3: 1, 5: 1, 8: 1 };
-						document.querySelectorAll('.u60-nr-pill').forEach(function(el) {
-							el.classList.toggle('is-on', !!goldNr[Number(el.getAttribute('data-band'))]);
-						});
-						document.querySelectorAll('.u60-lte-pill').forEach(function(el) {
-							el.classList.toggle('is-on', !!goldLte[Number(el.getAttribute('data-band'))]);
-						});
-					}
-				}, [ '国内主力频段预设' ])
-			]),
-			E('p', { 'class': 'u60-lk-sub' }, [
-				'仅展示国内常用频段并随 SIM 卡策略回显生效项；如需启用含海外漫游在内的全部硬件频段，请点击右上角「恢复默认全频段并解锁小区」。'
-			])
-		]);
-		body.appendChild(bandSec);
+		// 2. Preserve each independent, modem-reported NAS preference.
+		this.bandPanel = bandEditor(this, Array.isArray(loadData) && loadData[2] === true,
+			Array.isArray(loadData) ? loadData[3] : null, st);
+		body.appendChild(this.bandPanel.root);
 
 		// 3. Physical Cell Lock (PCI + ARFCN)
 		var defRat = cl.lte_locked ? 'LTE' : (cl.nr_locked ? 'NR5G' : (String(m.rat || '').indexOf('4G') >= 0 ? 'LTE' : 'NR5G'));
@@ -1333,6 +1604,7 @@ return view.extend({
 						}
 						var band = inferBandByRatArfcn(rat, arfcn);
 						toastInfo('正在写入物理小区锁 (频段 + PCI + 频点) 并触发基带重搜驻留...');
+						if (self.bandPanel) self.bandPanel.invalidate();
 						return fs.exec('/usr/bin/u60-ctl', [ 'lock-cell', rat, pci, arfcn, scs, String(band) ]).then(function(res) {
 							var j = {};
 							try { j = JSON.parse((res && res.stdout) || '{}'); } catch (e) {}

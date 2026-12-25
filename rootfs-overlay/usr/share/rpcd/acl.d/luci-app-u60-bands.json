@@ -1,0 +1,10 @@
+{
+	"luci-app-u60-bands": {
+		"description": "Read U60 modem band inventory",
+		"read": {
+			"ubus": {
+				"u60.bands": [ "status" ]
+			}
+		}
+	}
+}

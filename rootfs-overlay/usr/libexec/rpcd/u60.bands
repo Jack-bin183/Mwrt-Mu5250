@@ -1,0 +1,178 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One read-only, on-demand snapshot. Never forward RPC arguments to qmicli.
+import * as fs from 'fs';
+
+const DIR = '/var/run/u60-bands';
+const TTL = 30;
+const LIMIT = 65536;
+const WCDMA = [ 'wcdma-2100', 'wcdma-pcs-1900', 'wcdma-dcs-1800', 'wcdma-1700-us',
+	'wcdma-850-us', 'wcdma-800', 'wcdma-2600', 'wcdma-900', 'wcdma-1700-japan',
+	'wcdma-850-japan', 'wcdma-1500', 'wcdma-850', 'wcdma-1500-japan' ];
+const MODES = [ 'umts', 'td-scdma', 'lte', '5gnr', 'gsm', 'cdma-1x', 'cdma-1xevdo' ];
+
+function query(flag) {
+	let proc = fs.popen('LC_ALL=C /usr/bin/timeout -k 1 3 /usr/bin/qmicli -d qrtr://3 ' +
+		flag + ' </dev/null 2>/dev/null', 'r');
+	if (!proc) return [];
+	let body = proc.read(LIMIT + 1);
+	if (proc.close() !== 0 || !body || length(body) > LIMIT) return [];
+	return map(split(body, '\n'), (line) => trim(line));
+}
+
+function fields(lines, wanted) {
+	let result = {};
+	for (let line in lines) {
+		let pos = index(line, ':');
+		if (pos < 0) continue;
+		let key = substr(line, 0, pos);
+		if (index(wanted, key) < 0) continue;
+		let m = match(trim(substr(line, pos + 1)), /^'([^']*)'$/);
+		// Never substitute legacy data when the extended field is bad.
+		result[key] = (exists(result, key) || !m) ? null : lc(trim(m[1]));
+	}
+	return result;
+}
+
+function parseToken(token, kind) {
+	if (kind == 'wcdma' && index(WCDMA, token) >= 0) return token;
+	if (kind == 'mode' && index(MODES, token) >= 0) return token;
+	if (kind == 'td_scdma' && match(token, /^[a-f]$/)) return 'tdscdma-' + token;
+	if (kind == 'lte' || kind == 'nr') {
+		let m = match(token, kind == 'lte' ? /^(eutran-)?([1-9][0-9]{0,2})$/ : /^(nr5g-)?([1-9][0-9]{0,2})$/);
+		if (m && int(m[2]) <= (kind == 'lte' ? 256 : 512)) return int(m[2]);
+	}
+	return null;
+}
+
+function values(raw, kind) {
+	if (!raw || raw == 'none') return null;
+	let out = [];
+	for (let token in split(raw, ',')) {
+		token = trim(token);
+		if (kind == 'wcdma' && match(token, /^(gsm-|bc-)/)) continue;
+		let v = parseToken(token, kind);
+		if (v == null) return null;
+		if (index(out, v) < 0) push(out, v);
+	}
+	return length(out) ? sort(out) : null;
+}
+
+function active(lines) {
+	let out = { wcdma: null, td_scdma: null, lte: null, nr: null };
+	let basic = 'Band Information:', extended = 'Band Information (Extended):';
+	let marker = index(lines, extended) >= 0 ? extended : basic;
+	let start = index(lines, marker);
+	if (start < 0 || start != rindex(lines, marker)) return out;
+	let rat = null;
+	for (let i = start + 1; i < length(lines); i++) {
+		let line = lines[i];
+		if (line == 'Bandwidth:' || substr(line, 0, 1) == '[') break;
+		let m = match(line, /^Radio Interface:\s*'([^']*)'$/);
+		if (m) {
+			rat = m[1];
+			continue;
+		}
+		m = match(line, /^Active Band Class:\s*'([^']*)'$/);
+		if (!m) continue;
+		let key, band;
+		if (rat == 'umts') {
+			key = 'wcdma';
+			band = parseToken(m[1], key);
+		} else if (rat == 'td-scdma' && match(m[1], /^tdscdma-[a-f]$/)) {
+			key = 'td_scdma';
+			band = m[1];
+		} else if ((rat == 'lte' && index(m[1], 'eutran-') == 0) ||
+		           (rat == '5gnr' && index(m[1], 'nr5g-') == 0)) {
+			key = rat == 'lte' ? 'lte' : 'nr';
+			band = parseToken(m[1], key);
+		}
+		rat = null;
+		if (band == null) continue;
+		if (!out[key]) out[key] = [];
+		if (index(out[key], band) < 0) push(out[key], band);
+	}
+	return out;
+}
+
+function omitted(reported, preferred) {
+	if (!reported || !preferred) return null;
+	return filter(reported, (band) => index(preferred, band) < 0);
+}
+
+function snapshot() {
+	let dms = fields(query('--dms-get-band-capabilities'),
+		[ 'Bands', 'LTE bands', 'LTE bands (extended)', 'NR5G bands' ]);
+	let nas = fields(query('--nas-get-system-selection-preference'),
+		[ 'Mode preference', 'Disabled modes', 'Band preference', 'TD-SCDMA band preference',
+		  'LTE band preference', 'LTE band preference (extended)',
+		  'NR5G SA band preference', 'NR5G NSA band preference' ]);
+	let rf = active(query('--nas-get-rf-band-info'));
+	let dc = exists(dms, 'LTE bands (extended)');
+	let nc = exists(nas, 'LTE band preference (extended)');
+	let cap = {
+		wcdma: values(dms.Bands, 'wcdma'),
+		lte: values(dms[dc ? 'LTE bands (extended)' : 'LTE bands'], 'lte'),
+		nr: values(dms['NR5G bands'], 'nr')
+	};
+	let pref = {
+		wcdma: values(nas['Band preference'], 'wcdma'),
+		td_scdma: values(nas['TD-SCDMA band preference'], 'td_scdma'),
+		lte: values(nas[nc ? 'LTE band preference (extended)' : 'LTE band preference'], 'lte'),
+		nr_sa: values(nas['NR5G SA band preference'], 'nr'),
+		nr_nsa: values(nas['NR5G NSA band preference'], 'nr')
+	};
+	// DMS gives a single NR list, not per-mode capabilities.
+	let nr = pref.nr_sa && pref.nr_nsa ? [ ...pref.nr_sa, ...pref.nr_nsa ] : null;
+	return {
+		sampled_at: time(),
+		dms_reported: cap,
+		nas_preferences: pref,
+		mode_preference: values(nas['Mode preference'], 'mode'),
+		disabled_modes: nas['Disabled modes'] == 'none' ? [] : values(nas['Disabled modes'], 'mode'),
+		lte_legacy: { dms: !dc && !!cap.lte, nas: !nc && !!pref.lte },
+		rf_observed: rf,
+		reported_not_in_preferences: {
+			wcdma: omitted(cap.wcdma, pref.wcdma),
+			lte: dc && nc ? omitted(cap.lte, pref.lte) : null,
+			nr: omitted(cap.nr, nr)
+		}
+	};
+}
+
+function status() {
+	// The lock is released by the kernel on exit, including rpcd timeouts.
+	fs.mkdir(DIR, 0700);
+	let st = fs.lstat(DIR);
+	if (!st || st.type != 'directory' || st.uid != 0 || st.mode != 0700)
+		return { error: 'cache_unavailable' };
+	let lock = fs.open(DIR + '/lock', 'a', 0600);
+	if (!lock) return { error: 'cache_unavailable' };
+	if (!lock.lock('xn')) return { error: 'busy' };
+	let path = DIR + '/snapshot.json';
+	let cached;
+	try {
+		cached = json(fs.readfile(path, LIMIT) || '{}');
+	} catch (e) {
+		cached = {};
+	}
+	let age = clock(true)[0] - cached.at;
+	if (type(cached.at) == 'int' && age >= 0 && age < TTL && type(cached.data) == 'object')
+		return { cached: true, ttl: TTL, data: cached.data };
+
+	// Even failed probes are rate limited. Save only whitelisted values in tmpfs.
+	let data = snapshot();
+	let body = sprintf('%J', { at: clock(true)[0], data });
+	let tmp = path + '.new';
+	let file = fs.open(tmp, 'w', 0600);
+	if (!file || file.write(body) != length(body) || !file.close() || !fs.rename(tmp, path))
+		return { error: 'cache_unavailable' };
+	return { cached: false, ttl: TTL, data };
+}
+
+if (ARGV[0] == 'list' && length(ARGV) == 1)
+	print('{"status":{}}\n');
+else if (ARGV[0] == 'call' && ARGV[1] == 'status' && length(ARGV) == 2)
+	print(sprintf('%J\n', status()));
+else
+	print('{"error":"invalid_method"}\n');
