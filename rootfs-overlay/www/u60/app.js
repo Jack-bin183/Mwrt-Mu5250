@@ -80,6 +80,8 @@
   let revChgOptimisticUntil = 0;
   let chgPolOptimistic = null;
   let chgPolOptimisticUntil = 0;
+  let chgLimitOptimistic = null;
+  let chgLimitOptimisticUntil = 0;
   let screenOptimistic = null;
   let screenOptimisticUntil = 0;
 
@@ -4634,6 +4636,7 @@
     const pct = (p.battery_pct != null) ? (p.battery_pct + '%') : '--%';
     const rcm = Number((p.rev_chg_mode ?? p.reverse_charge_mode) || 0);
     const cpol = Number((p.chg_policy ?? p.charge_policy) ?? ((p.chg_suspend ?? p.charge_suspend) ? 2 : 0));
+    const chgLim = Number(p.chg_limit || 80);
     const vStr = p.voltage_mv ? ((p.voltage_mv / 1000).toFixed(2) + 'V') : '--';
     const curMa = Number(p.current_ma || 0);
     const pwStr = Number(p.power_w || 0).toFixed(1) + 'W';
@@ -4644,7 +4647,7 @@
       const dTag = cpol === 2
         ? '旁路直供 (0mA 停充)'
         : ((cpol === 1 || Number(p.zte_customer_mode || 1) === 2)
-            ? '旁路直供 (80% 保护)'
+            ? `旁路直供 (${chgLim}% 保护)`
             : (Number(p.battery_pct || 0) >= 100 ? '已充满直供' : '旁路直供'));
       return `${pct} · ${dTag} · ${vStr} · ${pwStr}`;
     }
@@ -4663,6 +4666,7 @@
     const scr = sys.screen || { brightness: 65, timeout_sec: 60, lock_enabled: false, dt2w: true, theme: 0 };
     const rcm = Number((p.rev_chg_mode ?? p.reverse_charge_mode) || 0);
     const cpol = Number((p.chg_policy ?? p.charge_policy) ?? ((p.chg_suspend ?? p.charge_suspend) ? 2 : 0));
+    const chgLim = Number(p.chg_limit || 80);
     const curTheme = Number(scr.theme || 0);
     let prevTheme = curTheme;
     const curMwPref = document.documentElement.getAttribute('data-mwrt-pref') || 'dawn';
@@ -4701,10 +4705,10 @@
       <section class="card">
         <div class="row-between" style="margin-bottom:8px;">
           <h3 class="sec-title" style="margin:0;">充电保护策略</h3>
-          <span class="badge ${cpol === 2 ? 'b-amber' : (cpol === 1 ? 'b-green' : 'b-blue')}" id="cp-mode-badge">${cpol === 2 ? '旁路直供' : (cpol === 1 ? '80% 保护' : '100% 满充')}</span>
+          <span class="badge ${cpol === 2 ? 'b-amber' : (cpol === 1 ? 'b-green' : 'b-blue')}" id="cp-mode-badge">${cpol === 2 ? '旁路直供' : (cpol === 1 ? `${chgLim}% 保护` : '100% 满充')}</span>
         </div>
         <div class="seg-bar" style="margin-bottom:8px;">
-          ${[[0, '100% 满充'], [1, '80% 保护'], [2, '旁路直供']].map(([v, l]) =>
+          ${[[0, '100% 满充'], [1, `${chgLim}% 保护`], [2, '旁路直供']].map(([v, l]) =>
             `<button class="seg-btn ${cpol === v ? 'active' : ''} cp-mode-btn" data-cpol="${v}">${l}</button>`
           ).join('')}
         </div>
@@ -4712,9 +4716,14 @@
           ${cpol === 2
             ? '启用硬件级零电流旁路直供，立即停止电池充放电并由 USB 直接供电'
             : (cpol === 1
-                ? '充至或回落至 80% 后自动切入 USB 旁路直供，兼顾续航与寿命'
+                ? `充至或回落至 ${chgLim}% 后自动切入 USB 旁路直供，兼顾续航与寿命`
                 : '充至 100% 满电并维持直供保电（已关闭原厂 16 小时自动降电）')}
         </div>
+        <div class="row-between" style="margin-bottom:6px;">
+          <span>充电保护阈值</span>
+          <b id="cp-limit-lbl">${chgLim}%</b>
+        </div>
+        <input id="cp-limit" type="range" min="50" max="95" step="5" value="${chgLim}" style="width:100%;margin-bottom:14px;">
 
         <div class="row-between" style="margin-bottom:8px;padding-top:12px;border-top:1px solid rgba(148,163,184,0.12);">
           <h3 class="sec-title" style="margin:0;">反向供电模式</h3>
@@ -4897,21 +4906,28 @@
         }
       };
     });
-    const applyCpModeDom = (polVal) => {
+    const applyCpModeDom = (polVal, limVal) => {
+      const lim = Number(limVal || 80);
       document.querySelectorAll('.cp-mode-btn').forEach(b => {
-        b.classList.toggle('active', Number(b.dataset.cpol) === polVal);
+        const v = Number(b.dataset.cpol);
+        b.classList.toggle('active', v === polVal);
+        if (v === 1) b.textContent = `${lim}% 保护`;
       });
+      const limLblEl = document.getElementById('cp-limit-lbl');
+      if (limLblEl) limLblEl.textContent = `${lim}%`;
+      const limInpEl = document.getElementById('cp-limit');
+      if (limInpEl && Number(limInpEl.value) !== lim) limInpEl.value = String(lim);
       const badgeEl = document.getElementById('cp-mode-badge');
       if (badgeEl) {
         badgeEl.className = 'badge ' + (polVal === 2 ? 'b-amber' : (polVal === 1 ? 'b-green' : 'b-blue'));
-        badgeEl.textContent = polVal === 2 ? '旁路直供' : (polVal === 1 ? '80% 保护' : '100% 满充');
+        badgeEl.textContent = polVal === 2 ? '旁路直供' : (polVal === 1 ? `${lim}% 保护` : '100% 满充');
       }
       const descEl = document.getElementById('cp-mode-desc');
       if (descEl) {
         descEl.textContent = polVal === 2
           ? '启用硬件级零电流旁路直供，立即停止电池充放电并由 USB 直接供电'
           : (polVal === 1
-              ? '充至或回落至 80% 后自动切入 USB 旁路直供，兼顾续航与寿命'
+              ? `充至或回落至 ${lim}% 后自动切入 USB 旁路直供，兼顾续航与寿命`
               : '充至 100% 满电并维持直供保电（已关闭原厂 16 小时自动降电）');
       }
     };
@@ -4920,7 +4936,8 @@
         const policy = Number(btn.dataset.cpol);
         const curP = (state && state.power) || {};
         const prevPol = Number((curP.chg_policy ?? curP.charge_policy) ?? ((curP.chg_suspend ?? curP.charge_suspend) ? 2 : 0));
-        applyCpModeDom(policy);
+        const curLim = Number(curP.chg_limit || 80);
+        applyCpModeDom(policy, curLim);
         document.querySelectorAll('.cp-mode-btn').forEach(b => { b.disabled = true; });
         try {
           const r = await api('charge_policy', { policy });
@@ -4942,20 +4959,56 @@
             updateHeader(state);
             const liveEl = document.getElementById('sys-pwr-live');
             if (liveEl && state && state.power) liveEl.textContent = fmtSysPowerLive(state.power);
-            toast(policy === 2 ? '已开启硬件旁路直供（停止电池充电）' : (policy === 1 ? '已启用 80% 充电保护' : '已切换至 100% 标准满充'));
+            toast(policy === 2 ? '已开启硬件旁路直供（停止电池充电）' : (policy === 1 ? `已启用 ${curLim}% 充电保护` : '已切换至 100% 标准满充'));
             setTimeout(() => pollStatus(false), 1800);
           } else {
-            applyCpModeDom(prevPol);
+            applyCpModeDom(prevPol, curLim);
             toast((r && r.error) || '切换充电策略失败', true);
           }
         } catch (e) {
-          applyCpModeDom(prevPol);
+          applyCpModeDom(prevPol, curLim);
           if (!e || e.message !== 'AUTH') toast('切换充电策略失败', true);
         } finally {
           document.querySelectorAll('.cp-mode-btn').forEach(b => { b.disabled = false; });
         }
       };
     });
+
+    const cpLimitEl = document.getElementById('cp-limit');
+    if (cpLimitEl) {
+      cpLimitEl.onchange = async () => {
+        const curP = (state && state.power) || {};
+        const curPol = Number((curP.chg_policy ?? curP.charge_policy) ?? ((curP.chg_suspend ?? curP.charge_suspend) ? 2 : 0));
+        const prevLim = Number(curP.chg_limit || 80);
+        let lim = Math.round(Number(cpLimitEl.value) || 80);
+        if (lim < 50) lim = 50;
+        if (lim > 95) lim = 95;
+        applyCpModeDom(curPol, lim);
+        try {
+          const r = await api('charge_limit', { limit: lim });
+          if (r && r.ok !== false) {
+            if (state) {
+              if (!state.power) state.power = {};
+              state.power.chg_limit = lim;
+            }
+            chgLimitOptimistic = lim;
+            chgLimitOptimisticUntil = Date.now() + 2800;
+            const liveEl = document.getElementById('sys-pwr-live');
+            if (liveEl && state && state.power) liveEl.textContent = fmtSysPowerLive(state.power);
+            toast(`充电保护阈值已设为 ${lim}%`);
+            setTimeout(() => pollStatus(false), 1800);
+          } else {
+            cpLimitEl.value = String(prevLim);
+            applyCpModeDom(curPol, prevLim);
+            toast((r && r.error) || '设置充电保护阈值失败', true);
+          }
+        } catch (e) {
+          cpLimitEl.value = String(prevLim);
+          applyCpModeDom(curPol, prevLim);
+          if (!e || e.message !== 'AUTH') toast('设置充电保护阈值失败', true);
+        }
+      };
+    }
 
     const brEl = document.getElementById('sc-br');
     brEl.oninput = () => { document.getElementById('sc-br-lbl').textContent = brEl.value + '%'; };
@@ -5192,6 +5245,9 @@
           st.power.charging = false;
           st.power.mode = 'direct';
         }
+      }
+      if (now < chgLimitOptimisticUntil && chgLimitOptimistic != null && st.power) {
+        st.power.chg_limit = chgLimitOptimistic;
       }
       if (now < screenOptimisticUntil && screenOptimistic != null && st.system) {
         st.system.screen = Object.assign({}, st.system.screen || {}, screenOptimistic);

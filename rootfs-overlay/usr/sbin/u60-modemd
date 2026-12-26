@@ -1928,6 +1928,10 @@ let g_last_eco_net_s = 0;
 const REV_CHG_FILE = '/tmp/u60-rev-chg.mode';
 const PB_ONLINE_SYSFS = '/sys/class/power/zte_power/powerbank_zte/online_mbb';
 const CHG_POLICY_FILE = '/data/openwrt-custom/state/charge_policy';
+const CHG_LIMIT_FILE = '/data/openwrt-custom/state/charge_limit';
+const CHG_LIMIT_MIN = 50;
+const CHG_LIMIT_MAX = 95;
+const CHG_LIMIT_DEFAULT = 80;
 const ZTE_CUST_MODE_SYSFS = '/sys/class/power/zte_power/battery_zte/customer_mode';
 const ZTE_UI_POL_SYSFS = '/sys/class/power/zte_power/battery_zte/ui_chg_policy_mode';
 const ZTE_FAKE_RATIO_SYSFS = '/sys/class/power/zte_power/battery_zte/fake_ratio';
@@ -1954,6 +1958,7 @@ function sync_stock_percent_file(bat_pct) {
 }
 
 let g_applied_chg_pol = -1;
+let g_applied_chg_limit = -1;
 let g_last_chg_apply_s = 0;
 let g_last_lcm_ext_s = 0;
 let g_prev_chg_usb_on = null;
@@ -1967,6 +1972,15 @@ function get_chg_policy() {
 	if (read_num(QCOM_RCHG_SYSFS, 0) > 0 && read_num(QCOM_RCUR_SYSFS, 1000000) <= 0)
 		return 2;
 	return (read_num(QCOM_CHG_LIM_SYSFS, 0) > 0) ? 2 : 0;
+}
+
+function get_chg_limit() {
+	let raw = fs.readfile(CHG_LIMIT_FILE);
+	if (raw != null) {
+		let v = int(trim(raw));
+		if (v >= CHG_LIMIT_MIN && v <= CHG_LIMIT_MAX) return v;
+	}
+	return CHG_LIMIT_DEFAULT;
 }
 
 function apply_chg_policy_sysfs(pol, bat_pct) {
@@ -1987,12 +2001,13 @@ function apply_chg_policy_sysfs(pol, bat_pct) {
 		return;
 	}
 	if (pol == 1) {
+		let chg_lim = get_chg_limit();
 		let has_zte_fg = fs.access(ZTE_FAKE_RATIO_SYSFS);
 		if (fs.access(QCOM_RCHG_SYSFS) && fs.access(QCOM_RCUR_SYSFS)) {
-			if (has_zte_fg ? (bat_pct == 80) : (bat_pct >= 80)) {
+			if (has_zte_fg ? (bat_pct == chg_lim) : (bat_pct >= chg_lim)) {
 				if (read_num(QCOM_RCUR_SYSFS, 1000000) != 0) fs.writefile(QCOM_RCUR_SYSFS, '0\n');
 				if (read_num(QCOM_RCHG_SYSFS, 0) != 1) fs.writefile(QCOM_RCHG_SYSFS, '1\n');
-			} else if (bat_pct <= 78 || (has_zte_fg && bat_pct > 80)) {
+			} else if (bat_pct <= chg_lim - 2 || (has_zte_fg && bat_pct > chg_lim)) {
 				if (read_num(QCOM_RCHG_SYSFS, 0) != 0) fs.writefile(QCOM_RCHG_SYSFS, '0\n');
 				if (read_num(QCOM_RCUR_SYSFS, 1000000) <= 0) fs.writefile(QCOM_RCUR_SYSFS, '1000000\n');
 			}
@@ -3283,6 +3298,7 @@ function build_full_state(ui_active) {
 	                 pb_evt_now ||
 	                 pb_active;
 	let chg_pol    = get_chg_policy();
+	let chg_lim    = get_chg_limit();
 	let zte_cust   = read_num(ZTE_CUST_MODE_SYSFS, 1);
 	let zte_uipol  = read_num(ZTE_UI_POL_SYSFS, 0);
 	let qcom_lim   = read_num(QCOM_CHG_LIM_SYSFS, 0);
@@ -3293,7 +3309,7 @@ function build_full_state(ui_active) {
 		let usb_in_now = usb_on && !otg_out;
 		let usb_plug_edge = (g_prev_chg_usb_on === false && usb_in_now);
 		g_prev_chg_usb_on = usb_in_now;
-		let need_pol_sync = (g_applied_chg_pol != chg_pol) || (qcom_lim > 0);
+		let need_pol_sync = (g_applied_chg_pol != chg_pol) || (g_applied_chg_limit != chg_lim) || (qcom_lim > 0);
 		if (chg_pol == 0) {
 			if (qcom_rchg != 0 || zte_uipol != 0 || zte_cust != 1 || usb_plug_edge ||
 			    (usb_in_now && bat_pct < 99 && bat_st == 'Discharging' && i_ma < -100) ||
@@ -3302,17 +3318,18 @@ function build_full_state(ui_active) {
 		} else if (chg_pol == 1) {
 			let has_zte_fg = fs.access(ZTE_FAKE_RATIO_SYSFS);
 			if (zte_uipol != 0 || (usb_in_now && zte_cust != 2) ||
-			    (usb_in_now && (has_zte_fg ? (bat_pct == 80) : (bat_pct >= 80)) && (qcom_rchg != 1 || qcom_rcur != 0)) ||
-			    ((!usb_in_now || bat_pct <= 78 || (has_zte_fg && bat_pct > 80)) && qcom_rchg != 0))
+			    (usb_in_now && (has_zte_fg ? (bat_pct == chg_lim) : (bat_pct >= chg_lim)) && (qcom_rchg != 1 || qcom_rcur != 0)) ||
+			    ((!usb_in_now || bat_pct <= chg_lim - 2 || (has_zte_fg && bat_pct > chg_lim)) && qcom_rchg != 0))
 				need_pol_sync = true;
 		} else if (chg_pol == 2) {
 			if (qcom_rchg != 1 || qcom_rcur != 0 || zte_uipol != 0 || zte_cust != 1 || usb_plug_edge ||
 			    (usb_in_now && (g_last_lcm_ext_s <= 0 || (mono_s - g_last_lcm_ext_s) >= 21600 || mono_s < g_last_lcm_ext_s)))
 				need_pol_sync = true;
 		}
-		if (need_pol_sync && (g_applied_chg_pol != chg_pol || usb_plug_edge || g_last_chg_apply_s <= 0 || (mono_s - g_last_chg_apply_s) >= 5 || mono_s < g_last_chg_apply_s)) {
+		if (need_pol_sync && (g_applied_chg_pol != chg_pol || g_applied_chg_limit != chg_lim || usb_plug_edge || g_last_chg_apply_s <= 0 || (mono_s - g_last_chg_apply_s) >= 5 || mono_s < g_last_chg_apply_s)) {
 			apply_chg_policy_sysfs(chg_pol, usb_in_now ? bat_pct : 0);
 			g_applied_chg_pol = chg_pol;
+			g_applied_chg_limit = chg_lim;
 			g_last_chg_apply_s = mono_s;
 			if (chg_pol == 0 || chg_pol == 2) g_last_lcm_ext_s = mono_s;
 			zte_cust  = read_num(ZTE_CUST_MODE_SYSFS, (chg_pol == 1) ? 2 : 1);
@@ -3337,7 +3354,7 @@ function build_full_state(ui_active) {
 			if (i_ma <= 45)
 				zte_hold_bypass = true;
 		} else if (chg_pol == 1 || zte_cust == 2) {
-			if (bat_pct >= 80 && (st_mbb == 3 || ev_chg == 4 || i_ma <= 45))
+			if (bat_pct >= chg_lim && (st_mbb == 3 || ev_chg == 4 || i_ma <= 45))
 				zte_hold_bypass = true;
 		} else if (bat_pct >= 100 && (bat_st == 'Full' || bat_st == 'Not charging' || st_mbb == 3 || i_ma <= 45)) {
 			zte_hold_bypass = true;
@@ -3353,7 +3370,7 @@ function build_full_state(ui_active) {
 	} else if (ext_usb_in && (zte_hold_bypass || bat_st == 'Full' || bat_st == 'Not charging')) {
 		p_mode = 'direct';
 		if (chg_pol == 2) bat_st = 'Direct Bypass';
-		else if (chg_pol == 1 || zte_cust == 2) bat_st = 'Protected (80%)';
+		else if (chg_pol == 1 || zte_cust == 2) bat_st = 'Protected (' + chg_lim + '%)';
 		else if (bat_pct >= 100) bat_st = 'Full';
 	} else if (ext_usb_in && (bat_st == 'Charging' || i_ma > 45 || (bat_pct < 100 && !chg_susp && bat_st != 'Discharging'))) {
 		p_mode = 'charging';
@@ -3778,6 +3795,7 @@ function build_full_state(ui_active) {
 		otg_out,
 		rev_chg_mode,
 		chg_policy: chg_pol,
+		chg_limit: chg_lim,
 		voltage_mv: v_mv,
 		power_w: p_w,
 		temp_cpu_c: t_cpu,
@@ -3891,6 +3909,7 @@ function build_full_state(ui_active) {
 			reverse_charge_mode: rev_chg_mode,
 			chg_policy: chg_pol,
 			charge_policy: chg_pol,
+			chg_limit: chg_lim,
 			zte_customer_mode: zte_cust,
 			zte_ui_policy: zte_uipol,
 			qcom_restrict_chg: qcom_rchg,

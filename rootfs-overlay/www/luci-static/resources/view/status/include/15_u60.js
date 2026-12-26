@@ -64,10 +64,11 @@ return baseclass.extend({
 
 		var rcm = Number((p.rev_chg_mode != null ? p.rev_chg_mode : p.reverse_charge_mode) || 0);
 		var cpol = Number((p.chg_policy != null ? p.chg_policy : p.charge_policy) || 0);
+		var chgLim = Number(p.chg_limit || 80);
 		var directShort = (cpol === 2)
 			? '旁路直供 (USB 直供)'
 			: ((cpol === 1 || Number(p.zte_customer_mode || 1) === 2)
-				? '旁路直供 (80% 保护)'
+				? '旁路直供 (' + chgLim + '% 保护)'
 				: ((p.battery_pct != null && p.battery_pct >= 100) ? '已充满 (USB 直供)' : '旁路直供'));
 		var pModeStr = p.mode === 'otg'
 			? (rcm === 2 ? '18W 快充供电' : '反向供电 (OTG)')
