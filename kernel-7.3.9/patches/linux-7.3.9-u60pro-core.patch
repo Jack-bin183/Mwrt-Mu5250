@@ -5165,7 +5165,7 @@
  {
 --- a/drivers/net/wireless/ath/ath12k/mac.c
 +++ b/drivers/net/wireless/ath/ath12k/mac.c
-@@ -3565,18 +3565,19 @@
+@@ -3565,21 +3565,22 @@
  	    ahsta->ml_peer_id == ATH12K_MLO_PEER_ID_INVALID)
  		return;
  
@@ -5191,7 +5191,11 @@
 +	ml->logical_link_idx_valid = host_link_idx;
  
  	ether_addr_copy(ml->mld_addr, sta->addr);
- 	ml->logical_link_idx = arsta->link_idx;
+-	ml->logical_link_idx = arsta->link_idx;
++	ml->logical_link_idx = host_link_idx ? arsta->link_idx : 0;
+ 	/*
+ 	 * WMI_MLO_PEER_ASSOC_PARAMS expects the raw ML peer ID without
+ 	 * the host-side ATH12K_PEER_ML_ID_VALID bookkeeping bit. For chips
 @@ -3611,12 +3612,15 @@
  		if (!arvif->is_started)
  			continue;
