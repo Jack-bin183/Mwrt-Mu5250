@@ -8700,6 +8700,7 @@ int main(int argc, char **argv)
     }
     gfx_sync_custom_themes();
     state_init(&st);
+    int lan_fd = state_lan_open(&st);
     state_poll(&st, mono_ms());
     if (demo_mode) state_load_demo(&st);
     if (dump_bmp) {
@@ -8830,6 +8831,7 @@ int main(int argc, char **argv)
         }
         render_frame(&g, &nv, &st, 0, mono_ms());
         int rc = gfx_dump_bmp(&g, dump_bmp);
+        if (lan_fd >= 0) close(lan_fd);
         gfx_fonts_close();
         return rc == 0 ? 0 : 1;
     }
@@ -8868,6 +8870,7 @@ int main(int argc, char **argv)
     drm_disp_t disp;
     if (drm_disp_open_alloc(&disp) != 0) {
         fprintf(stderr, "u60-screen-ui: drm_disp_open_alloc failed\n");
+        if (lan_fd >= 0) close(lan_fd);
         if (pm_genl_fd >= 0) close(pm_genl_fd);
         if (uev_fd >= 0) close(uev_fd);
         if (wms_fd >= 0) close(wms_fd);
@@ -8901,6 +8904,7 @@ int main(int argc, char **argv)
     if (drm_disp_activate(&disp) != 0) {
         fprintf(stderr, "u60-screen-ui: drm_disp_activate failed\n");
         drm_disp_close(&disp);
+        if (lan_fd >= 0) close(lan_fd);
         if (pm_genl_fd >= 0) close(pm_genl_fd);
         if (uev_fd >= 0) close(uev_fd);
         if (wms_fd >= 0) close(wms_fd);
@@ -9179,20 +9183,20 @@ int main(int argc, char **argv)
             dirty = 0;
         }
 
-        struct pollfd pfds[6];
-        int nfds = 0, idx_t = -1, idx_wp = -1, idx_wms = -1, idx_uev = -1, idx_pmg = -1;
+        struct pollfd pfds[7];
+        int nfds = 0, idx_t = -1, idx_wp = -1, idx_wms = -1, idx_uev = -1, idx_pmg = -1, idx_lan = -1;
         if (has_touch) { idx_t = nfds; pfds[nfds].fd = touch.fd; pfds[nfds].events = POLLIN; nfds++; }
         if (has_key)   { pfds[nfds].fd = pkey.fd;  pfds[nfds].events = POLLIN; nfds++; }
         if (g_wake_pipe[0] >= 0) { idx_wp  = nfds; pfds[nfds].fd = g_wake_pipe[0]; pfds[nfds].events = POLLIN; nfds++; }
         if (wms_fd >= 0)         { idx_wms = nfds; pfds[nfds].fd = wms_fd;         pfds[nfds].events = POLLIN; nfds++; }
         if (uev_fd >= 0)         { idx_uev = nfds; pfds[nfds].fd = uev_fd;         pfds[nfds].events = POLLIN; nfds++; }
         if (screen_on && pm_genl_fd >= 0) { idx_pmg = nfds; pfds[nfds].fd = pm_genl_fd; pfds[nfds].events = POLLIN; nfds++; }
+        if (lan_fd >= 0) { idx_lan = nfds; pfds[nfds++] = (struct pollfd){ .fd = lan_fd, .events = POLLIN }; }
 
         int anim_60fps = t_active || (nv.in_cover && nv.cover_anim != 0) || (nv.shade_anim != 0) || (nv.pwr_exec_act != 0);
         uint32_t render_elapsed = mono_ms() - now;
         int anim_wait = (render_elapsed >= 15) ? 1 : (int)(16 - render_elapsed);
-        /* Pure event-driven blocking (-1 = 0 wakeups/hour!) when screen is off:
-         * wakes solely on Power Key, DT2W touch, SIGUSR1, QRTR WMS SMS, or kernel USB uevent! */
+        /* No timer when asleep. LAN events update the cache without waking the panel. */
         int timeout_ms = !screen_on ? -1 :
                          (nv.sleep_req ? 1 :
                          (anim_60fps ? anim_wait :
@@ -9201,6 +9205,14 @@ int main(int argc, char **argv)
         int pr = poll(pfds, (nfds_t)nfds, timeout_ms);
         now = mono_ms();
 
+        if (pr > 0 && idx_lan >= 0 && pfds[idx_lan].revents) {
+            int changed = state_lan_drain(&st, lan_fd);
+            if (changed < 0 || (pfds[idx_lan].revents & (POLLHUP | POLLNVAL))) {
+                close(lan_fd);
+                lan_fd = -1;
+            }
+            if (changed > 0 && screen_on) dirty = 1;
+        }
         if (pr > 0 && idx_wp >= 0 && (pfds[idx_wp].revents & POLLIN)) {
             char dbuf[32];
             while (read(g_wake_pipe[0], dbuf, sizeof(dbuf)) > 0) {}
@@ -9688,6 +9700,7 @@ int main(int argc, char **argv)
     if (screen_on)
         set_touch_hw_suspend(0, st.dt2w);
     set_screen_power_vote(0);
+    if (lan_fd >= 0) close(lan_fd);
     if (pm_genl_fd >= 0) close(pm_genl_fd);
     if (uev_fd >= 0) close(uev_fd);
     if (wms_fd >= 0) close(wms_fd);
