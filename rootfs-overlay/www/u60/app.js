@@ -1192,7 +1192,7 @@
       ? '蜂窝射频已关闭 · Wi-Fi 保持可用'
       : ('频段 ' + (m.band || '--') + ' · ↓ ' + fmtBps((st.wan || {}).rx_bps));
     const batEl = document.getElementById('hdr-bat');
-    const pTag = p.mode === 'otg' ? 'OTG ' : (p.mode === 'direct' ? '直供 ' : (p.charging ? '充电 ' : ''));
+    const pTag = powerFlow(p).tag;
     batEl.textContent = pTag + (p.battery_pct != null ? p.battery_pct + '%' : '--%');
     const dot = document.getElementById('hdr-dot');
     dot.style.background = air ? 'var(--amber)' : (m.registered ? 'var(--green)' : 'var(--amber)');
@@ -1252,10 +1252,28 @@
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
   }
 
+  function powerFlow(p) {
+    if (p.mode === 'otg' || p.otg_out || p.otg_reverse_charging) return { tag: 'OTG ', otg: true };
+    if (p.mode === 'direct' || p.bypass_active) {
+      const care = (p.chg_policy ?? p.charge_policy) === 1;
+      return { tag: '直供 ', label: care ? '旁路直供 (80% 保護)' : '旁路直供' };
+    }
+    if (p.usb_online || p.charging || p.mode === 'charging') {
+      if (p.current_ma < 0) return { tag: '放電 ', label: '瞬時放電' };
+      if (p.current_ma > 0) return { tag: '充電 ', label: '充電中' };
+      return { tag: 'USB ', label: 'USB 已接入' };
+    }
+    return { tag: '', label: '電池供電' };
+  }
+
   function fmtPowerW(val) {
-    if (val === null || val === undefined || val === '') return '-- W';
-    const n = Number(val);
-    return Number.isFinite(n) ? (n.toFixed(1) + ' W') : '-- W';
+    return Number.isFinite(val) ? val.toFixed(2) + ' W' : '-- W';
+  }
+
+  function powerReading(p) {
+    if (powerFlow(p).otg) return 'OTG 估計輸出 ' + fmtPowerW(p.otg_power_w);
+    if (p.usb_online) return 'USB 輸入 ' + fmtPowerW(p.usb_power_w);
+    return '電池 ' + fmtPowerW(p.bat_power_w);
   }
 
   function buildCarrierCardData(st) {
@@ -1486,8 +1504,8 @@
             <div class="muted" id="hm-oc-sub">IPAv6.0 + WDI3 直通</div>
           </div>
           <div class="mini-stat">
-            <div class="mini-lbl">功耗 / 温度</div>
-            <div class="mini-val" style="font-size:14px;" id="hm-pwr-val">${fmtPowerW(p.power_w)}</div>
+            <div class="mini-lbl">供電 / 溫度</div>
+            <div class="mini-val" style="font-size:14px;" id="hm-pwr-val">${esc(powerReading(p))}</div>
             <div class="muted pwr-temps" id="hm-pwr-sub"><span id="hm-pwr-mdm">基带 ${p.temp_mdm_c ?? '--'}°C</span><span id="hm-pwr-bat">电池 ${p.temp_bat_c ?? '--'}°C</span></div>
           </div>
         </div>
@@ -1570,7 +1588,7 @@
       ocValEl.style.color = ipaLive.active ? 'var(--c-ok)' : 'var(--sub)';
     }
     setTxt('hm-oc-sub', ipaLive.active ? 'IPAv6.0 + WDI3 直通' : '软件转发');
-    setTxt('hm-pwr-val', fmtPowerW(p.power_w));
+    setTxt('hm-pwr-val', powerReading(p));
     setTxt('hm-pwr-mdm', '基带 ' + (p.temp_mdm_c ?? '--') + '°C');
     setTxt('hm-pwr-bat', '电池 ' + (p.temp_bat_c ?? '--') + '°C');
   }
@@ -4631,30 +4649,18 @@
 
   function fmtSysPowerLive(p) {
     p = p || {};
-    const pct = (p.battery_pct != null) ? (p.battery_pct + '%') : '--%';
-    const rcm = Number((p.rev_chg_mode ?? p.reverse_charge_mode) || 0);
-    const cpol = Number((p.chg_policy ?? p.charge_policy) ?? ((p.chg_suspend ?? p.charge_suspend) ? 2 : 0));
-    const vStr = p.voltage_mv ? ((p.voltage_mv / 1000).toFixed(2) + 'V') : '--';
-    const curMa = Number(p.current_ma || 0);
-    const pwStr = Number(p.power_w || 0).toFixed(1) + 'W';
-    if (p.mode === 'otg') {
-      return `${pct} · ${rcm === 2 ? '18W 快充输出' : '反向供电'} · ${pwStr}`;
-    }
-    if (p.mode === 'direct') {
-      const dTag = cpol === 2
-        ? '旁路直供 (0mA 停充)'
-        : ((cpol === 1 || Number(p.zte_customer_mode || 1) === 2)
-            ? '旁路直供 (80% 保护)'
-            : (Number(p.battery_pct || 0) >= 100 ? '已充满直供' : '旁路直供'));
-      return `${pct} · ${dTag} · ${vStr} · ${pwStr}`;
-    }
-    if (p.charging || p.mode === 'charging') {
-      const iStr = curMa > 0 ? `+${curMa}mA` : `${curMa}mA`;
-      return `${pct} · 正在充电 (${iStr}) · ${vStr} · ${pwStr}`;
-    }
-    return `${pct} · 电池供电 · ${vStr} · ${pwStr}`;
+    const parts = [(p.battery_pct ?? '--') + '%'];
+    const flow = powerFlow(p);
+    if (flow.label) parts.push(flow.label);
+    if (flow.otg || p.usb_online) parts.push(powerReading(p));
+    const ma = p.current_ma;
+    const mv = p.voltage_mv;
+    const current = Number.isFinite(ma) ? (ma > 0 ? '+' : '') + ma + ' mA' : '-- mA';
+    const volts = Number.isFinite(mv) ? (mv / 1000).toFixed(2) + ' V' : '-- V';
+    const sign = !Number.isFinite(p.bat_power_w) ? '' : (ma < 0 ? '-' : (ma > 0 ? '+' : ''));
+    parts.push('電池 ' + sign + fmtPowerW(p.bat_power_w) + ' (' + current + ' / ' + volts + ')');
+    return parts.join(' · ');
   }
-
 
   function renderSys() {
     const sys = (state && state.system) || {};
@@ -4710,7 +4716,7 @@
         </div>
         <div class="muted" style="margin-bottom:14px;" id="cp-mode-desc">
           ${cpol === 2
-            ? '启用硬件级零电流旁路直供，立即停止电池充放电并由 USB 直接供电'
+            ? '優先由 USB 供電並暫停充電。輸入不足時，電池仍可能放電。'
             : (cpol === 1
                 ? '充至或回落至 80% 后自动切入 USB 旁路直供，兼顾续航与寿命'
                 : '充至 100% 满电并维持直供保电（已关闭原厂 16 小时自动降电）')}
@@ -4733,8 +4739,8 @@
                 : '仅受电并提供 USB 有线网络，不对外供电')}
         </div>
         <div class="row-between" style="margin-bottom:8px;">
-          <span>当前供电状态</span>
-          <b style="font-size:12.5px;" id="sys-pwr-live">${esc(fmtSysPowerLive(p))}</b>
+          <span style="flex-shrink:0;">当前供电状态</span>
+          <b style="font-size:12.5px;white-space:normal;text-align:right;" id="sys-pwr-live">${esc(fmtSysPowerLive(p))}</b>
         </div>
         <div class="row-between">
           <span>电池健康度 / 循环次数</span>
@@ -4909,7 +4915,7 @@
       const descEl = document.getElementById('cp-mode-desc');
       if (descEl) {
         descEl.textContent = polVal === 2
-          ? '启用硬件级零电流旁路直供，立即停止电池充放电并由 USB 直接供电'
+          ? '優先由 USB 供電並暫停充電。輸入不足時，電池仍可能放電。'
           : (polVal === 1
               ? '充至或回落至 80% 后自动切入 USB 旁路直供，兼顾续航与寿命'
               : '充至 100% 满电并维持直供保电（已关闭原厂 16 小时自动降电）');
@@ -4929,20 +4935,14 @@
               if (!state.power) state.power = {};
               state.power.chg_policy = policy;
               state.power.charge_policy = policy;
-              state.power.chg_suspend = (policy === 2);
-              state.power.charge_suspend = (policy === 2);
-              if (policy === 2 && state.power.usb_online && !state.power.otg_out) {
-                state.power.charging = false;
-                state.power.mode = 'direct';
-                state.power.current_ma = 0;
-              }
+              // Keep measured mode, current and suspend state until the next poll.
             }
             chgPolOptimistic = policy;
             chgPolOptimisticUntil = Date.now() + 2800;
             updateHeader(state);
             const liveEl = document.getElementById('sys-pwr-live');
             if (liveEl && state && state.power) liveEl.textContent = fmtSysPowerLive(state.power);
-            toast(policy === 2 ? '已开启硬件旁路直供（停止电池充电）' : (policy === 1 ? '已启用 80% 充电保护' : '已切换至 100% 标准满充'));
+            toast(policy === 2 ? '已選擇旁路直供，等待電源狀態更新' : (policy === 1 ? '已启用 80% 充电保护' : '已切换至 100% 标准满充'));
             setTimeout(() => pollStatus(false), 1800);
           } else {
             applyCpModeDom(prevPol);
@@ -5186,12 +5186,6 @@
       if (now < chgPolOptimisticUntil && chgPolOptimistic != null && st.power) {
         st.power.chg_policy = chgPolOptimistic;
         st.power.charge_policy = chgPolOptimistic;
-        st.power.chg_suspend = (chgPolOptimistic === 2);
-        st.power.charge_suspend = (chgPolOptimistic === 2);
-        if (chgPolOptimistic === 2 && st.power.usb_online && !st.power.otg_out) {
-          st.power.charging = false;
-          st.power.mode = 'direct';
-        }
       }
       if (now < screenOptimisticUntil && screenOptimistic != null && st.system) {
         st.system.screen = Object.assign({}, st.system.screen || {}, screenOptimistic);
