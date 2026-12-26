@@ -1292,7 +1292,7 @@
       ? '蜂窝射频已关闭 · Wi-Fi 保持可用'
       : ('频段 ' + (m.band || '--') + ' · ↓ ' + fmtBps((st.wan || {}).rx_bps));
     const batEl = document.getElementById('hdr-bat');
-    const pTag = p.mode === 'otg' ? 'OTG ' : (p.mode === 'direct' ? '直供 ' : (p.charging ? '充电 ' : ''));
+    const pTag = powerFlow(p).tag;
     batEl.textContent = pTag + (p.battery_pct != null ? p.battery_pct + '%' : '--%');
     const dot = document.getElementById('hdr-dot');
     dot.style.background = air ? 'var(--amber)' : (m.registered ? 'var(--green)' : 'var(--amber)');
@@ -1352,10 +1352,44 @@
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
   }
 
+  function powerFlow(p) {
+    p = p || {};
+    if (p.mode === 'otg' || p.otg_out || p.otg_reverse_charging) {
+      const rcm = Number((p.rev_chg_mode ?? p.reverse_charge_mode) || 0);
+      return { tag: 'OTG ', label: rcm === 2 ? '18W 快充供电' : '反向供电 (OTG)', otg: true };
+    }
+    if (p.mode === 'direct' || p.bypass_active) {
+      const cpol = Number((p.chg_policy ?? p.charge_policy) ?? ((p.chg_suspend ?? p.charge_suspend) ? 2 : 0));
+      const chgLim = Number(p.chg_limit || 80);
+      const label = cpol === 2
+        ? '旁路直供'
+        : ((cpol === 1 || Number(p.zte_customer_mode || 1) === 2)
+            ? `旁路直供 (${chgLim}% 保护)`
+            : (Number(p.battery_pct || 0) >= 100 ? '已充满直供' : '旁路直供'));
+      return { tag: '直供 ', label, otg: false };
+    }
+    if (p.charging || p.mode === 'charging') {
+      const fast = !!(p.fast_charge || (Number.isFinite(p.usb_power_w) && p.usb_power_w >= 12));
+      return { tag: '充电 ', label: fast ? '快充中' : '正在充电', otg: false };
+    }
+    if (p.usb_online) {
+      return { tag: 'USB ', label: 'USB 已接入', otg: false };
+    }
+    return { tag: '', label: '电池供电', otg: false };
+  }
+
   function fmtPowerW(val) {
     if (val === null || val === undefined || val === '') return '-- W';
     const n = Number(val);
-    return Number.isFinite(n) ? (n.toFixed(1) + ' W') : '-- W';
+    return Number.isFinite(n) ? (n.toFixed(2) + ' W') : '-- W';
+  }
+
+  function powerReading(p) {
+    p = p || {};
+    if (powerFlow(p).otg) return 'OTG 估计输出 ' + fmtPowerW(p.otg_power_w);
+    if (p.usb_online) return 'USB 输入 ' + fmtPowerW(p.usb_power_w);
+    const batW = Number.isFinite(p.battery_power_w) ? p.battery_power_w : p.bat_power_w;
+    return '电池 ' + fmtPowerW(batW);
   }
 
   function buildCarrierCardData(st) {
@@ -1586,8 +1620,8 @@
             <div class="muted" id="hm-oc-sub">IPAv6.0 + WDI3 直通</div>
           </div>
           <div class="mini-stat">
-            <div class="mini-lbl">功耗 / 温度</div>
-            <div class="mini-val" style="font-size:14px;" id="hm-pwr-val">${fmtPowerW(p.power_w)}</div>
+            <div class="mini-lbl">供电 / 温度</div>
+            <div class="mini-val" style="font-size:13.5px;" id="hm-pwr-val">${esc(powerReading(p))}</div>
             <div class="muted pwr-temps" id="hm-pwr-sub"><span id="hm-pwr-mdm">基带 ${p.temp_mdm_c ?? '--'}°C</span><span id="hm-pwr-bat">电池 ${p.temp_bat_c ?? '--'}°C</span></div>
           </div>
         </div>
@@ -1670,7 +1704,7 @@
       ocValEl.style.color = ipaLive.active ? 'var(--c-ok)' : 'var(--sub)';
     }
     setTxt('hm-oc-sub', ipaLive.active ? 'IPAv6.0 + WDI3 直通' : '软件转发');
-    setTxt('hm-pwr-val', fmtPowerW(p.power_w));
+    setTxt('hm-pwr-val', powerReading(p));
     setTxt('hm-pwr-mdm', '基带 ' + (p.temp_mdm_c ?? '--') + '°C');
     setTxt('hm-pwr-bat', '电池 ' + (p.temp_bat_c ?? '--') + '°C');
   }
@@ -2673,9 +2707,22 @@
       bindNbrLockBtns();
       if (nbrStreaming) pollNeighborsOnce();
     } else if (cellSub === 'lock') {
-      const curLte = {}, curNr = {};
+      const curLte = {}, curNrSa = {}, curNrNsa = {}, capLte = {}, capNr = {};
       String(m.lte_bands || '').split(/[^0-9]+/).forEach(x => { if (x) curLte[Number(x)] = true; });
-      String(m.nr_sa_bands || '').split(/[^0-9]+/).forEach(x => { if (x) curNr[Number(x)] = true; });
+      String(m.nr_sa_bands || '').split(/[^0-9]+/).forEach(x => { if (x) curNrSa[Number(x)] = true; });
+      String(m.nr_nsa_bands || '').split(/[^0-9]+/).forEach(x => { if (x) curNrNsa[Number(x)] = true; });
+      String(m.lte_band_caps || '').split(/[^0-9]+/).forEach(x => { if (x) capLte[Number(x)] = true; });
+      String(m.nr_band_caps || '').split(/[^0-9]+/).forEach(x => { if (x) capNr[Number(x)] = true; });
+      const hasSaBase = Object.keys(curNrSa).length > 0;
+      const hasNsaBase = Object.keys(curNrNsa).length > 0;
+      const hasLteBase = Object.keys(curLte).length > 0;
+      const mergeBands = (base, ...maps) => {
+        const set = new Set(base);
+        maps.forEach(mp => Object.keys(mp || {}).forEach(k => { const n = Number(k); if (n > 0) set.add(n); }));
+        return Array.from(set).sort((a, b) => a - b);
+      };
+      const allNrBands = mergeBands(NR_BANDS, capNr, curNrSa, curNrNsa);
+      const allLteBands = mergeBands(LTE_BANDS, capLte, curLte);
       const defRat = cl.lte_locked ? 'LTE' : (cl.nr_locked ? 'NR5G' : (String(m.rat || '').includes('4G') ? 'LTE' : 'NR5G'));
       const initArfcn = cl.nr_locked ? cl.nr_arfcn : (cl.lte_locked ? cl.lte_earfcn : (m.arfcn ?? ''));
       const initPci = cl.nr_locked ? cl.nr_pci : (cl.lte_locked ? cl.lte_pci : (m.pci ?? ''));
@@ -2720,16 +2767,23 @@
         </section>
 
         <section class="card">
-          <h3 class="sec-title">5G NR 频段配置</h3>
+          <h3 class="sec-title">5G NR 频段配置 (${allNrBands.length} 个支持频段)</h3>
           <div class="chip-wrap" id="nr-chips">
-            ${NR_BANDS.map(b => `<span class="band-chip ${(Object.keys(curNr).length === 0 || curNr[b]) ? 'on' : ''}" data-b="${b}">n${b}</span>`).join('')}
+            ${allNrBands.map(b => {
+              const inSa = !hasSaBase || !!curNrSa[b];
+              const inNsa = hasNsaBase ? !!curNrNsa[b] : inSa;
+              const isPart = hasSaBase && hasNsaBase && (inSa !== inNsa);
+              const isOn = !isPart && inSa && inNsa;
+              const partAttr = isPart ? ` data-part="${inSa ? 'sa' : 'nsa'}" style="border-style:dashed;border-color:#d97706;background:rgba(245,158,11,0.14);"` : '';
+              return `<span class="band-chip ${isOn ? 'on' : ''}" data-b="${b}"${partAttr}>n${b}${isPart ? (inSa ? '·SA' : '·NSA') : ''}</span>`;
+            }).join('')}
           </div>
-          <h3 class="sec-title" style="margin-top:14px;">4G LTE 频段配置</h3>
+          <h3 class="sec-title" style="margin-top:14px;">4G LTE 频段配置 (${allLteBands.length} 个支持频段)</h3>
           <div class="chip-wrap" id="lte-chips">
-            ${LTE_BANDS.map(b => `<span class="band-chip ${(Object.keys(curLte).length === 0 || curLte[b]) ? 'on' : ''}" data-b="${b}">B${b}</span>`).join('')}
+            ${allLteBands.map(b => `<span class="band-chip ${(!hasLteBase || curLte[b]) ? 'on' : ''}" data-b="${b}">B${b}</span>`).join('')}
           </div>
           <button class="btn-primary full" style="margin-top:14px;" id="btn-save-bands">应用频段配置</button>
-          <div class="muted" style="margin-top:10px;font-size:11.5px;line-height:1.45;">仅列国内常用频段并随 SIM 卡策略回显生效项；点「恢复默认」可启用含国际漫游的全部出厂频段。</div>
+          <div class="muted" style="margin-top:10px;font-size:11.5px;line-height:1.45;">自动枚举本机基带硬件支持的全部 4G / 5G 频段并回显 SA / NSA 实际掩码；点「恢复默认」可一键还原出厂全频段并解锁小区。</div>
         </section>
 
         <section class="card">
@@ -2767,7 +2821,16 @@
       };
 
       document.querySelectorAll('.band-chip').forEach(ch => {
-        ch.onclick = () => ch.classList.toggle('on');
+        ch.onclick = () => {
+          if (ch.dataset.part) {
+            delete ch.dataset.part;
+            ch.removeAttribute('style');
+            ch.textContent = 'n' + ch.dataset.b;
+            ch.classList.add('on');
+          } else {
+            ch.classList.toggle('on');
+          }
+        };
       });
       document.querySelectorAll('.sim-slot-btn').forEach(b => {
         b.onclick = async () => {
@@ -2834,15 +2897,24 @@
         };
       });
       document.getElementById('btn-save-bands').onclick = async () => {
-        const nr = Array.from(document.querySelectorAll('#nr-chips .band-chip.on')).map(e => e.dataset.b);
+        const nrSa = [], nrNsa = [];
+        document.querySelectorAll('#nr-chips .band-chip').forEach(e => {
+          const b = e.dataset.b;
+          if (e.dataset.part === 'sa') nrSa.push(b);
+          else if (e.dataset.part === 'nsa') nrNsa.push(b);
+          else if (e.classList.contains('on')) { nrSa.push(b); nrNsa.push(b); }
+        });
         const lte = Array.from(document.querySelectorAll('#lte-chips .band-chip.on')).map(e => e.dataset.b);
-        if (!nr.length && !lte.length) return toast('请至少选择一个频段');
+        if (!nrSa.length && !nrNsa.length && !lte.length) return toast('请至少选择一个频段');
         toast('正在写入频段掩码...');
-        const r = await api('set_bands', { lte: lte.join(',') || 'keep', nr_sa: nr.join(',') || 'keep', nr_nsa: nr.join(',') || 'keep' }).catch(() => ({ ok: false }));
+        const saStr = nrSa.join(',') || 'keep';
+        const nsaStr = hasNsaBase ? (nrNsa.join(',') || 'keep') : saStr;
+        const r = await api('set_bands', { lte: lte.join(',') || 'keep', nr_sa: saStr, nr_nsa: nsaStr }).catch(() => ({ ok: false }));
         if (r && r.ok) {
           if (state && state.modem) {
             if (lte.length) state.modem.lte_bands = lte.join(',');
-            if (nr.length) state.modem.nr_sa_bands = nr.join(',');
+            if (nrSa.length) state.modem.nr_sa_bands = nrSa.join(',');
+            if (hasNsaBase && nrNsa.length) state.modem.nr_nsa_bands = nrNsa.join(',');
           }
           toast('锁频已生效');
         } else {
@@ -4731,29 +4803,20 @@
 
   function fmtSysPowerLive(p) {
     p = p || {};
-    const pct = (p.battery_pct != null) ? (p.battery_pct + '%') : '--%';
-    const rcm = Number((p.rev_chg_mode ?? p.reverse_charge_mode) || 0);
-    const cpol = Number((p.chg_policy ?? p.charge_policy) ?? ((p.chg_suspend ?? p.charge_suspend) ? 2 : 0));
-    const chgLim = Number(p.chg_limit || 80);
-    const vStr = p.voltage_mv ? ((p.voltage_mv / 1000).toFixed(2) + 'V') : '--';
-    const curMa = Number(p.current_ma || 0);
-    const pwStr = Number(p.power_w || 0).toFixed(1) + 'W';
-    if (p.mode === 'otg') {
-      return `${pct} · ${rcm === 2 ? '18W 快充输出' : '反向供电'} · ${pwStr}`;
-    }
-    if (p.mode === 'direct') {
-      const dTag = cpol === 2
-        ? '旁路直供 (0mA 停充)'
-        : ((cpol === 1 || Number(p.zte_customer_mode || 1) === 2)
-            ? `旁路直供 (${chgLim}% 保护)`
-            : (Number(p.battery_pct || 0) >= 100 ? '已充满直供' : '旁路直供'));
-      return `${pct} · ${dTag} · ${vStr} · ${pwStr}`;
-    }
-    if (p.charging || p.mode === 'charging') {
-      const iStr = curMa > 0 ? `+${curMa}mA` : `${curMa}mA`;
-      return `${pct} · 正在充电 (${iStr}) · ${vStr} · ${pwStr}`;
-    }
-    return `${pct} · 电池供电 · ${vStr} · ${pwStr}`;
+    const parts = [(p.battery_pct ?? '--') + '%'];
+    const flow = powerFlow(p);
+    if (flow.label) parts.push(flow.label);
+    if (flow.otg || p.usb_online) parts.push(powerReading(p));
+    const batW = Number.isFinite(p.battery_power_w) ? p.battery_power_w : p.bat_power_w;
+    const ma = Number(p.current_ma);
+    const mv = Number(p.voltage_mv);
+    const hasMa = (p.current_ma !== null && p.current_ma !== undefined && Number.isFinite(ma));
+    const hasMv = (p.voltage_mv !== null && p.voltage_mv !== undefined && Number.isFinite(mv) && mv > 0);
+    const current = hasMa ? ((ma > 0 ? '+' : '') + Math.round(ma) + ' mA') : '-- mA';
+    const volts = hasMv ? ((mv / 1000).toFixed(2) + ' V') : '-- V';
+    const sign = !Number.isFinite(batW) ? '' : (hasMa && ma < 0 ? '-' : (hasMa && ma > 0 ? '+' : ''));
+    parts.push('电池 ' + sign + fmtPowerW(batW) + ' (' + current + ' / ' + volts + ')');
+    return parts.join(' · ');
   }
 
 
@@ -4840,8 +4903,8 @@
                 : '仅受电并提供 USB 有线网络，不对外供电')}
         </div>
         <div class="row-between" style="margin-bottom:8px;">
-          <span>当前供电状态</span>
-          <b style="font-size:12.5px;" id="sys-pwr-live">${esc(fmtSysPowerLive(p))}</b>
+          <span style="flex-shrink:0;">当前供电状态</span>
+          <b style="font-size:12.5px;white-space:normal;text-align:right;" id="sys-pwr-live">${esc(fmtSysPowerLive(p))}</b>
         </div>
         <div class="row-between">
           <span>电池健康度 / 循环次数</span>
@@ -5044,20 +5107,14 @@
               if (!state.power) state.power = {};
               state.power.chg_policy = policy;
               state.power.charge_policy = policy;
-              state.power.chg_suspend = (policy === 2);
-              state.power.charge_suspend = (policy === 2);
-              if (policy === 2 && state.power.usb_online && !state.power.otg_out) {
-                state.power.charging = false;
-                state.power.mode = 'direct';
-                state.power.current_ma = 0;
-              }
+              // Keep measured mode, current_ma, and suspend state until the next u60-modemd poll.
             }
             chgPolOptimistic = policy;
             chgPolOptimisticUntil = Date.now() + 2800;
             updateHeader(state);
             const liveEl = document.getElementById('sys-pwr-live');
             if (liveEl && state && state.power) liveEl.textContent = fmtSysPowerLive(state.power);
-            toast(policy === 2 ? '已开启硬件旁路直供（停止电池充电）' : (policy === 1 ? `已启用 ${curLim}% 充电保护` : '已切换至 100% 标准满充'));
+            toast(policy === 2 ? '已选择旁路直供，等待电源状态刷新' : (policy === 1 ? `已启用 ${curLim}% 充电保护` : '已切换至 100% 标准满充'));
             setTimeout(() => pollStatus(false), 1800);
           } else {
             applyCpModeDom(prevPol, curLim);
@@ -5338,12 +5395,6 @@
       if (now < chgPolOptimisticUntil && chgPolOptimistic != null && st.power) {
         st.power.chg_policy = chgPolOptimistic;
         st.power.charge_policy = chgPolOptimistic;
-        st.power.chg_suspend = (chgPolOptimistic === 2);
-        st.power.charge_suspend = (chgPolOptimistic === 2);
-        if (chgPolOptimistic === 2 && st.power.usb_online && !st.power.otg_out) {
-          st.power.charging = false;
-          st.power.mode = 'direct';
-        }
       }
       if (now < chgLimitOptimisticUntil && chgLimitOptimistic != null && st.power) {
         st.power.chg_limit = chgLimitOptimistic;

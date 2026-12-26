@@ -325,6 +325,7 @@ let cached_slow = {
 	imei: '', imei2: '', original_imei: '', original_imei2: '', iccid: '', imsi: '', sim_state: 'ready',
 	spn: '', spn_b2: 0, nitz_long: '', nitz_short: '', pnn_long: '', zh_long: '', eons_long: '', op_source: '',
 	mode_pref: 'auto', net_sel_mode: 'auto', lte_bands: '', nr_sa_bands: '', nr_nsa_bands: '',
+	lte_band_caps: '', nr_band_caps: '',
 	hst_mode: false, hst_lte: 0, hst_5g: 0,
 	sms_count: 0, sms_latest_sender: '', sms_latest_text: '', sms_latest_time: '', sms_meta: []
 };
@@ -1639,7 +1640,45 @@ function poll_modem_slow() {
 	}
 	cached_slow.original_imei2 = read_first(ORIG_IMEI2, cached_slow.imei2);
 
-	// 2. Mode & Band Lock Preferences
+	// 2. Mode & Band Lock Preferences (+ once-per-boot DMS Hardware Band Capabilities)
+	if (cached_slow.lte_band_caps == '' || cached_slow.nr_band_caps == '') {
+		let caps_cache_p = '/tmp/run/u60-band-caps.json';
+		let caps_obj = safe_json(fs.readfile(caps_cache_p) || '', null);
+		if (!caps_obj || !caps_obj.lte_band_caps || !caps_obj.nr_band_caps) {
+			let dms_raw = sh('qmicli -d qrtr://3 --dms-get-band-capabilities');
+			let parse_cap_csv = function(raw_str, pfx_re, max_b) {
+				if (!raw_str) return '';
+				let nums = [];
+				for (let tok in split(lc(raw_str), /[,;\s]+/)) {
+					tok = trim(tok);
+					if (!tok) continue;
+					let mm = match(tok, pfx_re);
+					if (!mm) continue;
+					let bn = int(mm[2], 10);
+					if (bn >= 1 && bn <= max_b && index(nums, bn) < 0)
+						push(nums, bn);
+				}
+				if (!length(nums)) return '';
+				sort(nums, (a, b) => a - b);
+				return join(',', map(nums, (n) => '' + n));
+			};
+			let mlte = match(dms_raw, /LTE bands \(extended\):\s*'([^']+)'/) ||
+			           match(dms_raw, /LTE bands:\s*'([^']+)'/);
+			let mnr  = match(dms_raw, /NR5G bands:\s*'([^']+)'/);
+			let lte_csv = mlte ? parse_cap_csv(mlte[1], /^(eutran-)?([1-9][0-9]{0,2})$/, 256) : '';
+			let nr_csv  = mnr  ? parse_cap_csv(mnr[1],  /^(nr5g-)?([1-9][0-9]{0,2})$/, 512)  : '';
+			if (lte_csv != '' || nr_csv != '') {
+				caps_obj = { lte_band_caps: lte_csv, nr_band_caps: nr_csv, ts: time() };
+				fs.mkdir('/tmp/run');
+				fs.writefile(caps_cache_p + '.tmp', sprintf('%J\n', caps_obj));
+				fs.rename(caps_cache_p + '.tmp', caps_cache_p);
+			}
+		}
+		if (caps_obj) {
+			if (caps_obj.lte_band_caps) cached_slow.lte_band_caps = caps_obj.lte_band_caps;
+			if (caps_obj.nr_band_caps)  cached_slow.nr_band_caps  = caps_obj.nr_band_caps;
+		}
+	}
 	if (active_sim_slot_name() == 'internal') {
 		let npf = safe_json(sh('/usr/sbin/u60-nas-ctl nas-poll internal --with-prefs'), {});
 		if (npf && npf.ok) {
@@ -3918,6 +3957,8 @@ function build_full_state(ui_active) {
 			lte_bands: cached_slow.lte_bands,
 			nr_sa_bands: cached_slow.nr_sa_bands,
 			nr_nsa_bands: cached_slow.nr_nsa_bands,
+			lte_band_caps: cached_slow.lte_band_caps,
+			nr_band_caps: cached_slow.nr_band_caps,
 			cell_lock: lock_obj,
 			sms_count: cached_slow.sms_count,
 			sms_unread,
@@ -3970,6 +4011,7 @@ function build_full_state(ui_active) {
 			usb_current_ma: usb_i_ma,
 			usb_power_w: usb_p_w,
 			bat_power_w: bat_p_w,
+			battery_power_w: bat_p_w,
 			otg_power_w: otg_p_w,
 			power_w: p_w,
 			temp_bat_c: t_bat,

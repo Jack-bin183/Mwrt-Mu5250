@@ -2,6 +2,7 @@
 'require baseclass';
 'require ui';
 'require fs';
+'require u60.power as powerInfo';
 
 /*
  * menu-mwrt.js — Navigation, 4-Way Appearance, Spotlight (⌘K), & Device Telemetry
@@ -962,9 +963,7 @@ return baseclass.extend({
 			var sig = (m.rsrp != null) ? (m.rsrp + ' dBm / SINR ' + (m.sinr != null ? m.sinr + ' dB' : '—')) : '—';
 			var rawSoc = (p.battery_pct != null) ? p.battery_pct : p.capacity;
 			var batSoc = (rawSoc != null) ? (Math.round(rawSoc) + '%') : '—';
-			var pwrMode = (p.otg_out || p.otg_reverse_charging || p.reverse_charge_mode) ? '18W 反向供电中'
-				: ((p.mode === 'direct' || p.bypass_active || (p.usb_online && !p.charging)) ? '旁路直供'
-				: (p.charging ? '充电中' : '电池供电'));
+			var pwrMode = powerInfo.flow(p).label;
 			var temps = [
 				p.temp_cpu_c ? ('CPU ' + Math.round(p.temp_cpu_c) + '°C') : null,
 				p.temp_mdm_c ? ('基带 ' + Math.round(p.temp_mdm_c) + '°C') : null,

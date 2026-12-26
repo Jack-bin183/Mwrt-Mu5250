@@ -1806,6 +1806,72 @@ if (cmd == 'signaling') {
 	}
 	lock.close();
 	print(sprintf('%J\n', { ok: true, mode, apn, pdp_type: pdp, auth, username, has_password: length(password) > 0, apply, profile_sync: plan.status }));
+} else if (cmd == 'modem-bands') {
+	let st = safe_json(fs.readfile(STATE_JSON) || sh('/usr/sbin/u60-modemd --once') || '', {});
+	let m = st.modem || {};
+	let caps_p = '/tmp/run/u60-band-caps.json';
+	let caps = safe_json(fs.readfile(caps_p) || '', null);
+	let csv_to_arr = function(csv, max_b) {
+		let arr = [];
+		for (let tok in split('' + (csv || ''), /[^0-9]+/)) {
+			if (!tok) continue;
+			let n = int(tok, 10);
+			if (n >= 1 && n <= max_b && index(arr, n) < 0)
+				push(arr, n);
+		}
+		sort(arr, (a, b) => a - b);
+		return arr;
+	};
+	if (!caps || !caps.lte_band_caps || !caps.nr_band_caps) {
+		let qlock = fs.open('/tmp/run/u60-qmi.lock', 'w', 0600);
+		if (qlock) qlock.lock('x');
+		let dms_raw = sh('qmicli -d qrtr://3 --dms-get-band-capabilities');
+		if (qlock) qlock.close();
+		let parse_dms = function(raw_str, pfx_re, max_b) {
+			if (!raw_str) return '';
+			let nums = [];
+			for (let tok in split(lc(raw_str), /[,;\s]+/)) {
+				tok = trim(tok);
+				if (!tok) continue;
+				let mm = match(tok, pfx_re);
+				if (!mm) continue;
+				let bn = int(mm[2], 10);
+				if (bn >= 1 && bn <= max_b && index(nums, bn) < 0)
+					push(nums, bn);
+			}
+			sort(nums, (a, b) => a - b);
+			return join(',', map(nums, (n) => '' + n));
+		};
+		let mlte = match(dms_raw, /LTE bands \(extended\):\s*'([^']+)'/) ||
+		           match(dms_raw, /LTE bands:\s*'([^']+)'/);
+		let mnr  = match(dms_raw, /NR5G bands:\s*'([^']+)'/);
+		let lte_csv = mlte ? parse_dms(mlte[1], /^(eutran-)?([1-9][0-9]{0,2})$/, 256) : '';
+		let nr_csv  = mnr  ? parse_dms(mnr[1],  /^(nr5g-)?([1-9][0-9]{0,2})$/, 512)  : '';
+		if (lte_csv != '' || nr_csv != '') {
+			caps = { lte_band_caps: lte_csv, nr_band_caps: nr_csv, ts: time() };
+			fs.mkdir('/tmp/run');
+			fs.writefile(caps_p + '.tmp', sprintf('%J\n', caps));
+			fs.rename(caps_p + '.tmp', caps_p);
+		}
+	}
+	let lte_caps_csv = (caps && caps.lte_band_caps) || m.lte_band_caps || '';
+	let nr_caps_csv  = (caps && caps.nr_band_caps)  || m.nr_band_caps  || '';
+	print(sprintf('%J\n', {
+		ok: true,
+		lte_caps: csv_to_arr(lte_caps_csv, 256),
+		nr_caps: csv_to_arr(nr_caps_csv, 512),
+		lte_band_caps: lte_caps_csv,
+		nr_band_caps: nr_caps_csv,
+		lte_bands: m.lte_bands || '',
+		nr_sa_bands: m.nr_sa_bands || '',
+		nr_nsa_bands: m.nr_nsa_bands || ''
+	}));
+} else if (cmd == 'power') {
+	let st = safe_json(fs.readfile(STATE_JSON) || sh('/usr/sbin/u60-modemd --once') || '', {});
+	let p = st.power || {};
+	if (p.battery_power_w == null && p.bat_power_w != null)
+		p.battery_power_w = p.bat_power_w;
+	print(sprintf('%J\n', { ok: true, ...p }));
 } else if (cmd == 'set-bands') {
 	let lte = replace(ARGV[1] || 'keep', /[^0-9,a-zA-Z_-]/g, '');
 	let sa  = replace(ARGV[2] || 'keep', /[^0-9,a-zA-Z_-]/g, '');

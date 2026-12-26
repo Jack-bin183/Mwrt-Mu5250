@@ -971,7 +971,7 @@ static void lan_addr_event(u60_state_t *s, const struct nlmsghdr *msg)
     }
     if (!has_label) {
         unsigned int br_idx = if_nametoindex("br-lan");
-        if (br_idx > 0 && ifa->ifa_index == (int)br_idx)
+        if (br_idx > 0 && ifa->ifa_index == br_idx)
             lan = 1;
     }
     char addr[INET_ADDRSTRLEN];
