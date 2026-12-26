@@ -9,6 +9,7 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <errno.h>
 #include <net/if.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __linux__
+#include <linux/rtnetlink.h>
+#endif
 
 #ifdef __APPLE__
 #define st_mtim st_mtimespec
@@ -889,22 +894,88 @@ static int poll_better_speedtest(u60_state_t *s, uint32_t now_ms)
     return changed;
 }
 
-static int poll_lan_ipv4(u60_state_t *s)
+int state_lan_open(u60_state_t *s)
 {
-    char addr[INET_ADDRSTRLEN] = "--";
+    int watch = -1;
+#ifdef __linux__
+    /* Subscribe first so even a late br-lan creation cannot race the snapshot. */
+    struct sockaddr_nl nl = { .nl_family = AF_NETLINK, .nl_groups = RTMGRP_IPV4_IFADDR };
+    watch = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (watch >= 0 && bind(watch, (struct sockaddr *)&nl, sizeof(nl)) < 0) {
+        close(watch);
+        watch = -1;
+    }
+    if (watch < 0)
+        perror("u60-screen-ui: LAN address subscription");
+#endif
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd >= 0) {
         struct ifreq req = { .ifr_name = "br-lan" };
         if (ioctl(fd, SIOCGIFADDR, &req) == 0) {
             const struct sockaddr_in *ip = (const struct sockaddr_in *)&req.ifr_addr;
-            inet_ntop(AF_INET, &ip->sin_addr, addr, sizeof(addr));
+            inet_ntop(AF_INET, &ip->sin_addr, s->lan_ipv4, sizeof(s->lan_ipv4));
         }
         close(fd);
     }
-    if (!strcmp(s->lan_ipv4, addr))
-        return 0;
-    snprintf(s->lan_ipv4, sizeof(s->lan_ipv4), "%s", addr);
-    return 1;
+    return watch;
+}
+
+#ifdef __linux__
+static void lan_addr_event(u60_state_t *s, const struct nlmsghdr *msg)
+{
+    if ((msg->nlmsg_type != RTM_NEWADDR && msg->nlmsg_type != RTM_DELADDR) ||
+        msg->nlmsg_len < NLMSG_LENGTH(sizeof(struct ifaddrmsg)))
+        return;
+    const struct ifaddrmsg *ifa = NLMSG_DATA(msg);
+    if (ifa->ifa_family != AF_INET || (ifa->ifa_flags & IFA_F_SECONDARY))
+        return;
+
+    int len = IFA_PAYLOAD(msg);
+    int lan = 0;
+    const void *local = NULL;
+    for (struct rtattr *a = IFA_RTA(ifa); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+        if (a->rta_type == IFA_LABEL && RTA_PAYLOAD(a) == sizeof("br-lan"))
+            lan = !memcmp(RTA_DATA(a), "br-lan", sizeof("br-lan"));
+        if (a->rta_type == IFA_LOCAL && RTA_PAYLOAD(a) == sizeof(struct in_addr))
+            local = RTA_DATA(a);
+    }
+    char addr[INET_ADDRSTRLEN];
+    if (!lan || !local || !inet_ntop(AF_INET, local, addr, sizeof(addr)))
+        return;
+    if (msg->nlmsg_type == RTM_NEWADDR)
+        snprintf(s->lan_ipv4, sizeof(s->lan_ipv4), "%s", addr);
+    else if (!strcmp(s->lan_ipv4, addr))
+        strcpy(s->lan_ipv4, "--");
+}
+#endif
+
+int state_lan_drain(u60_state_t *s, int fd)
+{
+#ifdef __linux__
+    char before[sizeof(s->lan_ipv4)];
+    memcpy(before, s->lan_ipv4, sizeof(before));
+    for (;;) {
+        union { struct nlmsghdr hdr; char bytes[4096]; } buf;
+        struct sockaddr_nl from = {0};
+        socklen_t size = sizeof(from);
+        ssize_t n = recvfrom(fd, &buf, sizeof(buf), MSG_DONTWAIT | MSG_TRUNC,
+                             (struct sockaddr *)&from, &size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            if (errno != ENOBUFS) return -1;
+            strcpy(s->lan_ipv4, "--");
+            continue;
+        }
+        if (!n) return -1;
+        if (from.nl_pid || (size_t)n > sizeof(buf)) continue;
+        for (struct nlmsghdr *msg = &buf.hdr; NLMSG_OK(msg, n); msg = NLMSG_NEXT(msg, n))
+            lan_addr_event(s, msg);
+    }
+    return strcmp(before, s->lan_ipv4) != 0;
+#else
+    return 0;
+#endif
 }
 
 int state_poll(u60_state_t *s, uint32_t now_ms)
@@ -1276,7 +1347,6 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
     if (g_last_poll_ms != 0 && (now_ms - g_last_poll_ms) < 1000)
         return changed;
     g_last_poll_ms = now_ms;
-    changed |= poll_lan_ipv4(s);
 
     static char js[49152];
     if (read_file_buf(STATE_PATH, js, sizeof(js)) > 20) {

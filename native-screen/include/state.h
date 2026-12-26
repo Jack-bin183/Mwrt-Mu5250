@@ -441,6 +441,10 @@ void state_save_prefs(const u60_state_t *s);
 void state_load_demo(u60_state_t *s);
 void state_wifi_band_qr(const u60_state_t *s, int band_idx, char *out, size_t cap);
 
+/* Subscribe before taking the initial LAN snapshot. The caller owns the fd. */
+int  state_lan_open(u60_state_t *s);
+int  state_lan_drain(u60_state_t *s, int fd);
+
 /* Fast periodic poll (called from main loop, time-gated internally) */
 int  state_poll(u60_state_t *s, uint32_t now_ms);
 int  state_force_poll(u60_state_t *s, uint32_t now_ms);
