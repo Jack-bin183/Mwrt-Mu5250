@@ -958,12 +958,21 @@ static void lan_addr_event(u60_state_t *s, const struct nlmsghdr *msg)
 
     int len = IFA_PAYLOAD(msg);
     int lan = 0;
+    int has_label = 0;
     const void *local = NULL;
     for (struct rtattr *a = IFA_RTA(ifa); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
-        if (a->rta_type == IFA_LABEL && RTA_PAYLOAD(a) == sizeof("br-lan"))
-            lan = !memcmp(RTA_DATA(a), "br-lan", sizeof("br-lan"));
+        if (a->rta_type == IFA_LABEL) {
+            has_label = 1;
+            if (RTA_PAYLOAD(a) == sizeof("br-lan"))
+                lan = !memcmp(RTA_DATA(a), "br-lan", sizeof("br-lan"));
+        }
         if (a->rta_type == IFA_LOCAL && RTA_PAYLOAD(a) == sizeof(struct in_addr))
             local = RTA_DATA(a);
+    }
+    if (!has_label) {
+        unsigned int br_idx = if_nametoindex("br-lan");
+        if (br_idx > 0 && ifa->ifa_index == (int)br_idx)
+            lan = 1;
     }
     char addr[INET_ADDRSTRLEN];
     if (!lan || !local || !inet_ntop(AF_INET, local, addr, sizeof(addr)))

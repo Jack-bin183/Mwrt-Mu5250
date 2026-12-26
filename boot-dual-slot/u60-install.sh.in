@@ -471,13 +471,13 @@ done
 for _hook in bin/u60-bootctl boot/decide-boot.sh boot/rc.common.wrapper; do
 	_src="$STAGE_DIR/$_hook"
 	[ -f "$_src" ] && [ ! -L "$_src" ] && [ -x "$_src" ] ||
-		die "$_hook 缺少可執行的普通檔案"
+		die "$_hook 缺少可执行的普通文件"
 	[ "$(head -n 1 "$_src")" = '#!/bin/sh' ] ||
-		die "$_hook 首行必須為 #!/bin/sh，請檢查 CRLF 或 BOM"
+		die "$_hook 首行必须为 #!/bin/sh，请检查 CRLF 或 BOM"
 	if LC_ALL=C grep -q "$(printf '\r')" "$_src"; then
-		die "$_hook 含 CR 字元，請使用 LF 換行重新打包"
+		die "$_hook 含 CR 字符，请使用 LF 换行重新打包"
 	fi
-	sh -n "$_src" || die "$_hook 語法檢查失敗"
+	sh -n "$_src" || die "$_hook 语法检查失败"
 done
 
 for _bf in u60-bootctl unshare u60-bootsplash libu60_stock_hook.so u60-slot-a-fastboot-patch; do

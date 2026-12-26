@@ -1148,10 +1148,9 @@ function apply_chg_policy_hw(pol) {
 
 	if (pol == 1) {
 		let chg_lim = get_saved_chg_limit();
-		let has_zte_fg = fs.access('/sys/class/power/zte_power/battery_zte/fake_ratio');
 		let cap = int(trim(fs.readfile('/sys/class/power_supply/battery/capacity') || fs.readfile('/data/openwrt-custom/state/last_battery_pct') || '100'), 10);
 		if (fs.access(rchg_p) && fs.access(rcur_p)) {
-			if (has_zte_fg ? (cap == chg_lim) : (cap >= chg_lim)) {
+			if (cap >= chg_lim) {
 				fs.writefile(rcur_p, '0\n');
 				fs.writefile(rchg_p, '1\n');
 			} else {

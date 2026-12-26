@@ -2002,12 +2002,11 @@ function apply_chg_policy_sysfs(pol, bat_pct) {
 	}
 	if (pol == 1) {
 		let chg_lim = get_chg_limit();
-		let has_zte_fg = fs.access(ZTE_FAKE_RATIO_SYSFS);
 		if (fs.access(QCOM_RCHG_SYSFS) && fs.access(QCOM_RCUR_SYSFS)) {
-			if (has_zte_fg ? (bat_pct == chg_lim) : (bat_pct >= chg_lim)) {
+			if (bat_pct >= chg_lim) {
 				if (read_num(QCOM_RCUR_SYSFS, 1000000) != 0) fs.writefile(QCOM_RCUR_SYSFS, '0\n');
 				if (read_num(QCOM_RCHG_SYSFS, 0) != 1) fs.writefile(QCOM_RCHG_SYSFS, '1\n');
-			} else if (bat_pct <= chg_lim - 2 || (has_zte_fg && bat_pct > chg_lim)) {
+			} else if (bat_pct <= chg_lim - 2) {
 				if (read_num(QCOM_RCHG_SYSFS, 0) != 0) fs.writefile(QCOM_RCHG_SYSFS, '0\n');
 				if (read_num(QCOM_RCUR_SYSFS, 1000000) <= 0) fs.writefile(QCOM_RCUR_SYSFS, '1000000\n');
 			}
@@ -3364,10 +3363,9 @@ function build_full_state(ui_active) {
 			    (usb_in_now && (g_last_lcm_ext_s <= 0 || (mono_s - g_last_lcm_ext_s) >= 21600 || mono_s < g_last_lcm_ext_s)))
 				need_pol_sync = true;
 		} else if (chg_pol == 1) {
-			let has_zte_fg = fs.access(ZTE_FAKE_RATIO_SYSFS);
 			if (zte_uipol != 0 || (usb_in_now && zte_cust != 2) ||
-			    (usb_in_now && (has_zte_fg ? (bat_pct == chg_lim) : (bat_pct >= chg_lim)) && (qcom_rchg != 1 || qcom_rcur != 0)) ||
-			    ((!usb_in_now || bat_pct <= chg_lim - 2 || (has_zte_fg && bat_pct > chg_lim)) && qcom_rchg != 0))
+			    (usb_in_now && (bat_pct >= chg_lim) && (qcom_rchg != 1 || qcom_rcur != 0)) ||
+			    ((!usb_in_now || bat_pct <= chg_lim - 2) && qcom_rchg != 0))
 				need_pol_sync = true;
 		} else if (chg_pol == 2) {
 			if (qcom_rchg != 1 || qcom_rcur != 0 || zte_uipol != 0 || zte_cust != 1 || usb_plug_edge ||
