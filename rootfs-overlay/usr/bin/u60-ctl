@@ -20,6 +20,10 @@ const SMS_ARCH_FILE = `${STATE_DIR}/sms-archive.json`;
 const SMS_ARCH_LOCK = `${TMP_DIR}/u60-sms-archive.lock`;
 const DISM_FILE     = `${STATE_DIR}/dismissed_notifs.dat`;
 const APN_CFG       = `${STATE_DIR}/apn-cfg.json`;
+const CHG_LIMIT_FILE = `${STATE_DIR}/charge_limit`;
+const CHG_LIMIT_MIN = 50;
+const CHG_LIMIT_MAX = 95;
+const CHG_LIMIT_DEFAULT = 80;
 const PLMN_JOB      = '/tmp/u60-plmn-select.json';
 const PLMN_SCAN_LOCK = '/tmp/u60-plmn-scanning';
 const RAT_USER_SET   = '/data/openwrt-custom/state/nas-mode-user-set';
@@ -1097,6 +1101,15 @@ function parse_chg_policy_val(raw) {
 	return 0;
 }
 
+function get_saved_chg_limit() {
+	let raw = fs.readfile(CHG_LIMIT_FILE);
+	if (raw != null) {
+		let v = int(trim(raw), 10);
+		if (v >= CHG_LIMIT_MIN && v <= CHG_LIMIT_MAX) return v;
+	}
+	return CHG_LIMIT_DEFAULT;
+}
+
 function get_saved_chg_policy() {
 	let raw = fs.readfile('/data/openwrt-custom/state/charge_policy');
 	if (raw != null) return parse_chg_policy_val(raw);
@@ -1134,10 +1147,11 @@ function apply_chg_policy_hw(pol) {
 	}
 
 	if (pol == 1) {
+		let chg_lim = get_saved_chg_limit();
 		let has_zte_fg = fs.access('/sys/class/power/zte_power/battery_zte/fake_ratio');
 		let cap = int(trim(fs.readfile('/sys/class/power_supply/battery/capacity') || fs.readfile('/data/openwrt-custom/state/last_battery_pct') || '100'), 10);
 		if (fs.access(rchg_p) && fs.access(rcur_p)) {
-			if (has_zte_fg ? (cap == 80) : (cap >= 80)) {
+			if (has_zte_fg ? (cap == chg_lim) : (cap >= chg_lim)) {
 				fs.writefile(rcur_p, '0\n');
 				fs.writefile(rchg_p, '1\n');
 			} else {
@@ -3155,6 +3169,34 @@ if (cmd == 'signaling') {
 	// Delegate all Type-C PR_Swap/DR_Swap, SY6998 online_mbb & UDC transitions exclusively
 	// to u60-modemd's single-owner state machine so CLI calls never race with daemon ticks.
 	print(sprintf('%J\n', { ok: true, rev_chg_mode: m }));
+} else if (cmd == 'charge-limit') {
+	let sub = lc(trim('' + (ARGV[1] ?? 'status')));
+	if (sub == '' || sub == 'status' || sub == 'get') {
+		print(sprintf('%J\n', {
+			ok: true,
+			chg_limit: get_saved_chg_limit()
+		}));
+	} else {
+		let lim = int(sub, 10);
+		if (lim < CHG_LIMIT_MIN || lim > CHG_LIMIT_MAX) {
+			print(sprintf('%J\n', {
+				ok: false,
+				error: 'invalid_limit',
+				chg_limit: get_saved_chg_limit()
+			}));
+		} else {
+			fs.mkdir('/data/openwrt-custom/state');
+			let saved = fs.writefile('/data/openwrt-custom/state/charge_limit', `${lim}\n`) != null;
+			let pol = get_saved_chg_policy();
+			let hw_ok = (pol == 1) ? apply_chg_policy_hw(pol) : true;
+			trigger_slow_refresh();
+			print(sprintf('%J\n', {
+				ok: saved && hw_ok,
+				chg_limit: lim,
+				chg_policy: pol
+			}));
+		}
+	}
 } else if (cmd == 'charge-policy') {
 	let sub = lc(trim('' + (ARGV[1] ?? 'status')));
 	if (sub == 'status' || sub == 'get') {
@@ -3167,6 +3209,7 @@ if (cmd == 'signaling') {
 			ok: true,
 			chg_policy: pol,
 			charge_policy: pol,
+			chg_limit: get_saved_chg_limit(),
 			chg_suspend: (pol == 2),
 			charge_suspend: (pol == 2),
 			zte_customer_mode: cm,
@@ -3184,6 +3227,7 @@ if (cmd == 'signaling') {
 			ok: saved && hw_ok,
 			chg_policy: pol,
 			charge_policy: pol,
+			chg_limit: get_saved_chg_limit(),
 			chg_suspend: (pol == 2),
 			charge_suspend: (pol == 2)
 		}));

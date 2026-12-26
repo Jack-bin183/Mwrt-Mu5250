@@ -143,6 +143,7 @@ enum {
     ACT_SMS_TOGGLE_READ,
     ACT_CHG_SUSPEND,
     ACT_CHG_POLICY_SET,
+    ACT_CHG_LIMIT_STEP,
     ACT_MOB_RECONNECT,
     ACT_SIM_SET,
     ACT_LOCK_TOGGLE,
@@ -3891,11 +3892,15 @@ static int draw_sub_settings(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme
     gfx_glass_card(g, 164, 158, 146, 50, 14, 0);
     gfx_icon_badge(g, 174, 169, 28, RGB(38, 156, 101), ICON_LEAF);
     gfx_text_vcenter(g, FONT_UI, 14, 210, 174, "电池与供电", th->txt_main, 255, ALIGN_LEFT);
-    gfx_text_vcenter(g, FONT_UI, 12, 210, 193,
-                     (s->rev_chg_mode > 0) ? "反向供电已开" :
-                     ((s->chg_policy == 2) ? "旁路直供已开" :
-                     ((s->chg_policy == 1) ? "80% 充电保护" : "100% 标准满充")),
-                     th->txt_muted, 255, ALIGN_LEFT);
+    {
+        char chg_tile[40];
+        int chg_lim = (s->chg_limit >= 50 && s->chg_limit <= 95) ? s->chg_limit : 80;
+        if (s->rev_chg_mode > 0) snprintf(chg_tile, sizeof(chg_tile), "反向供电已开");
+        else if (s->chg_policy == 2) snprintf(chg_tile, sizeof(chg_tile), "旁路直供已开");
+        else if (s->chg_policy == 1) snprintf(chg_tile, sizeof(chg_tile), "%d%% 充电保护", chg_lim);
+        else snprintf(chg_tile, sizeof(chg_tile), "100%% 标准满充");
+        gfx_text_vcenter(g, FONT_UI, 12, 210, 193, chg_tile, th->txt_muted, 255, ALIGN_LEFT);
+    }
     gfx_hit_add(g, 164, 158, 146, 50, ACT_OPEN_SUB, SUB_BATTERY);
 
     /* Row 3: 速率单位 & 电源管理 (y=214, h=44) */
@@ -5309,15 +5314,19 @@ static int draw_sub_battery(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme_
     int pkind = power_mode_kind(s);
     int rcm = (s->rev_chg_mode >= 0 && s->rev_chg_mode <= 2) ? s->rev_chg_mode : 0;
     int cpol = (s->chg_policy >= 0 && s->chg_policy <= 2) ? s->chg_policy : (s->chg_suspend ? 2 : 0);
+    int chg_lim = (s->chg_limit >= 50 && s->chg_limit <= 95) ? s->chg_limit : 80;
+    char cp_lbl1[48], cp_desc_care[96];
+    snprintf(cp_lbl1, sizeof(cp_lbl1), "%d%% 保护", chg_lim);
+    snprintf(cp_desc_care, sizeof(cp_desc_care), "充至或回落至 %d%% 后转旁路直供，兼顾续航与寿命", chg_lim);
 
-    /* 1. 3-Mode Charging Policy Card (100% 满充 / 80% 保护 / 旁路直供) */
+    /* 1. 3-Mode Charging Policy Card (100% 满充 / 自定义% 保护 / 旁路直供) */
     gfx_glass_card(g, 10, y, 300, 92, 16, cpol > 0);
     gfx_text_vcenter(g, FONT_UI, 14, 22, y + 18, "充电保护策略", th->txt_main, 255, ALIGN_LEFT);
-    const char *cp_tag = (cpol == 2) ? "旁路直供" : ((cpol == 1) ? "80% 保护" : "100% 满充");
+    const char *cp_tag = (cpol == 2) ? "旁路直供" : ((cpol == 1) ? cp_lbl1 : "100% 满充");
     gfx_col_t cp_tcol  = (cpol == 2) ? RGB(251, 191, 36) : ((cpol == 1) ? RGB(52, 211, 153) : RGB(96, 165, 250));
     gfx_text_vcenter(g, FONT_UI, 11, 298, y + 18, cp_tag, cp_tcol, 245, ALIGN_RIGHT);
 
-    static const char *const cp_lbls[3] = { "100% 满充", "80% 保护", "旁路直供" };
+    const char *const cp_lbls[3] = { "100% 满充", cp_lbl1, "旁路直供" };
     for (int i = 0; i < 3; i++) {
         int bx = 20 + i * 95;
         int sel = (cpol == i);
@@ -5331,10 +5340,22 @@ static int draw_sub_battery(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme_
         gfx_hit_add(g, bx, y + 32, 90, 32, ACT_CHG_POLICY_SET, i);
     }
     const char *cp_desc = (cpol == 2) ? "启用硬件级旁路直供，立即停止电池充电并由 USB 供电" :
-                          ((cpol == 1) ? "充至或回落至 80% 后转旁路直供，兼顾续航与寿命" :
+                          ((cpol == 1) ? cp_desc_care :
                                          "充至 100% 满电并维持直供（关闭 16h 自动降电）");
     gfx_text_vcenter(g, FONT_UI, 11, 22, y + 76, cp_desc, th->txt_muted, 235, ALIGN_LEFT);
     y += 98;
+
+    /* 1b. Charging protection threshold stepper (50-95%) */
+    gfx_glass_card(g, 10, y, 300, 48, 14, 0);
+    snprintf(cp_lbl1, sizeof(cp_lbl1), "充电保护阈值：%d%%", chg_lim);
+    gfx_text_vcenter(g, FONT_UI, 13, 22, y + 24, cp_lbl1, th->txt_main, 255, ALIGN_LEFT);
+    gfx_round_rect(g, 206, y + 11, 42, 26, 9, RGB(255, 255, 255), 26, RGB(255, 255, 255), 35);
+    gfx_text_vcenter(g, FONT_NUM, 16, 227, y + 24, "-", th->txt_main, 255, ALIGN_CENTER);
+    gfx_hit_add(g, 202, y + 8, 48, 32, ACT_CHG_LIMIT_STEP, -5);
+    gfx_round_rect(g, 256, y + 11, 42, 26, 9, RGB(255, 255, 255), 26, RGB(255, 255, 255), 35);
+    gfx_text_vcenter(g, FONT_NUM, 16, 277, y + 24, "+", th->txt_main, 255, ALIGN_CENTER);
+    gfx_hit_add(g, 252, y + 8, 48, 32, ACT_CHG_LIMIT_STEP, 5);
+    y += 54;
 
     /* 2. 3-Mode Reverse Power Supply Card (关闭 / 供电+供网 / 18W 快充) */
     gfx_glass_card(g, 10, y, 300, 92, 16, rcm > 0);
@@ -5378,8 +5399,10 @@ static int draw_sub_battery(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme_
         "电池温度"
     };
     char vals[5][56];
+    char direct_care[32];
+    snprintf(direct_care, sizeof(direct_care), "旁路直供 (%d%%)", chg_lim);
     const char *direct_zh = (cpol == 2) ? "旁路直供" :
-                            ((cpol == 1) ? "旁路直供 (80%)" :
+                            ((cpol == 1) ? direct_care :
                             ((s->bat_pct >= 100) ? "满电直供" : "旁路直供"));
     const char *st_zh = (pkind == 3) ? ((rcm == 2) ? "18W 快充供电" : "反向供电 (OTG)") :
                         ((pkind == 2) ? direct_zh :
@@ -8324,11 +8347,33 @@ static void handle_action(int act, int param, int tap_x, ui_nav_t *nv, u60_state
         state_act_chg_suspend_toggle(s);
         show_toast(nv, s->chg_suspend ? "已开启硬件旁路直供（停止电池充电）" : "已切换至 100% 标准满充", now_ms);
         break;
-    case ACT_CHG_POLICY_SET:
+    case ACT_CHG_POLICY_SET: {
         state_act_chg_policy_set(s, param, now_ms);
-        show_toast(nv, (param == 2) ? "已开启硬件旁路直供（停止电池充电）" :
-                       ((param == 1) ? "已启用 80% 充电保护" : "已切换至 100% 标准满充"), now_ms);
+        if (param == 1) {
+            char tbuf[64];
+            snprintf(tbuf, sizeof(tbuf), "已启用 %d%% 充电保护",
+                     (s->chg_limit >= 50 && s->chg_limit <= 95) ? s->chg_limit : 80);
+            show_toast(nv, tbuf, now_ms);
+        } else {
+            show_toast(nv, (param == 2) ? "已开启硬件旁路直供（停止电池充电）" : "已切换至 100% 标准满充", now_ms);
+        }
         break;
+    }
+    case ACT_CHG_LIMIT_STEP: {
+        int cur = (s->chg_limit >= 50 && s->chg_limit <= 95) ? s->chg_limit : 80;
+        int lim = cur + param;
+        if (lim < 50) lim = 50;
+        if (lim > 95) lim = 95;
+        if (lim == cur) {
+            show_toast(nv, (lim <= 50) ? "已达最低保护阈值 (50%)" : "已达最高保护阈值 (95%)", now_ms);
+            break;
+        }
+        state_act_chg_limit_set(s, lim, now_ms);
+        char tbuf[64];
+        snprintf(tbuf, sizeof(tbuf), "充电保护阈值已设为 %d%%", lim);
+        show_toast(nv, tbuf, now_ms);
+        break;
+    }
     case ACT_MOB_RECONNECT:
         if (s->airplane_mode) {
             show_toast(nv, "请先关闭飞行模式", now_ms);

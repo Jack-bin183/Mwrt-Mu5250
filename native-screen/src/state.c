@@ -340,6 +340,7 @@ void state_init(u60_state_t *s)
     s->warn_pct = 80;
     s->data_enabled = (access("/data/openwrt-custom/state/mobile-data.disabled", F_OK) != 0);
     s->voice_enabled = 1;
+    s->chg_limit = 80;
     snprintf(s->voice_state, sizeof(s->voice_state), "idle");
     s->st_src = 0;   /* cnspeed (全球网测) */
     s->st_mode = 0;  /* both (上下行) */
@@ -1572,6 +1573,23 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
             }
             s->chg_suspend = (s->chg_policy == 2);
         }
+        {
+            int live_cl = (int)read_sysfs_long("/data/openwrt-custom/state/charge_limit", 0);
+            if (live_cl < 50 || live_cl > 95) live_cl = 80;
+            live_cl = (int)json_get_int(js, "chg_limit", live_cl);
+            if (live_cl < 50 || live_cl > 95) live_cl = 80;
+            if (ms_before(now_ms, s->chg_lim_pend_until)) {
+                if ((now_ms - s->chg_lim_cmd_ms) >= 1200 && live_cl == s->chg_lim_pend_val) {
+                    s->chg_lim_pend_until = 0;
+                    s->chg_limit = live_cl;
+                } else {
+                    s->chg_limit = s->chg_lim_pend_val;
+                }
+            } else {
+                s->chg_lim_pend_until = 0;
+                s->chg_limit = live_cl;
+            }
+        }
         json_get(js, "power_mode", s->power_mode, sizeof(s->power_mode));
         if (ms_before(now_ms, s->chg_pol_pend_until) && s->chg_policy == 2 && s->plugged && !s->otg_out) {
             s->charging = 0;
@@ -1969,6 +1987,11 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
         else if (hw_zero_bp || read_sysfs_long("/sys/class/power_supply/battery/charge_control_limit", 0) > 0)
             s->chg_policy = 2;
     }
+    if (!ms_before(now_ms, s->chg_lim_pend_until)) {
+        long saved_cl = read_sysfs_long("/data/openwrt-custom/state/charge_limit", -1);
+        if (saved_cl >= 50 && saved_cl <= 95)
+            s->chg_limit = (int)saved_cl;
+    }
     s->chg_suspend = (s->chg_policy == 2) ||
                      hw_zero_bp ||
                      (read_sysfs_long("/sys/class/power/zte_power/battery_zte/ui_chg_policy_mode", 0) == 5) ||
@@ -1995,7 +2018,7 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
                 if (s->chg_policy == 2 || hw_zero_bp) {
                     if (cur_ma <= 45 || ms_before(now_ms, s->chg_pol_pend_until)) hold_bypass = 1;
                 } else if (s->chg_policy == 1 || zte_cm == 2) {
-                    if (s->bat_pct >= 80 && (st_mbb == 3 || ev_chg == 4 || cur_ma <= 45)) hold_bypass = 1;
+                    if (s->bat_pct >= s->chg_limit && (st_mbb == 3 || ev_chg == 4 || cur_ma <= 45)) hold_bypass = 1;
                 } else if (s->bat_pct >= 100 && (live_full || st_mbb == 3 || cur_ma <= 45)) {
                     hold_bypass = 1;
                 } else if ((zte_up == 5 || s->chg_suspend) && cur_ma <= 45) {
@@ -2843,6 +2866,22 @@ void state_act_chg_policy_set(u60_state_t *s, int pol, uint32_t now_ms)
     }
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "/usr/bin/u60-ctl charge-policy %d", pol);
+    run_bg(cmd);
+}
+
+void state_act_chg_limit_set(u60_state_t *s, int lim, uint32_t now_ms)
+{
+    if (!s) return;
+    if (lim < 50) lim = 50;
+    if (lim > 95) lim = 95;
+    s->chg_limit = lim;
+    if (now_ms > 0) {
+        s->chg_lim_pend_val = lim;
+        s->chg_lim_cmd_ms = now_ms;
+        s->chg_lim_pend_until = ms_deadline(now_ms, 3000);
+    }
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "/usr/bin/u60-ctl charge-limit %d", lim);
     run_bg(cmd);
 }
 
