@@ -430,6 +430,18 @@ static int same_mode_pref(const char *a, const char *b)
     return mode_pref_code(a) == mode_pref_code(b);
 }
 
+static int json_get_opt_double(const char *json, const char *key, double *out)
+{
+    char buf[48];
+    if (!json_get(json, key, buf, sizeof(buf))) return 0;
+    if (!buf[0] || !strcmp(buf, "null")) return 0;
+    char *end = NULL;
+    double val = strtod(buf, &end);
+    if (end == buf) return 0;
+    *out = val;
+    return 1;
+}
+
 static void parse_wifi_radio(const char *radios_js, const char *key, u60_state_t *s, int idx, uint32_t now_ms)
 {
     char rbuf[1024], lbuf[512], v[32];
@@ -455,19 +467,32 @@ static void parse_wifi_radio(const char *radios_js, const char *key, u60_state_t
         s->wf_txp[idx] = live_txp;
     }
 
+    int live_bw = s->wf_bw[idx] > 0 ? s->wf_bw[idx] : (idx == 0 ? 40 : (idx == 1 ? 80 : 320));
     if (json_get(rbuf, "htmode", v, sizeof(v))) {
-        if (strstr(v, "320")) s->wf_bw[idx] = 320;
-        else if (strstr(v, "160")) s->wf_bw[idx] = 160;
-        else if (strstr(v, "80"))  s->wf_bw[idx] = 80;
-        else if (strstr(v, "40"))  s->wf_bw[idx] = 40;
-        else s->wf_bw[idx] = 20;
+        if (strstr(v, "320")) live_bw = 320;
+        else if (strstr(v, "160")) live_bw = 160;
+        else if (strstr(v, "80"))  live_bw = 80;
+        else if (strstr(v, "40"))  live_bw = 40;
+        else live_bw = 20;
     }
     if (json_get(rbuf, "live", lbuf, sizeof(lbuf)) && strcmp(lbuf, "null") != 0) {
         live_ch = (int)json_get_int(lbuf, "channel", live_ch);
-        s->wf_bw[idx] = (int)json_get_int(lbuf, "width_mhz", s->wf_bw[idx]);
+        live_bw = (int)json_get_int(lbuf, "width_mhz", live_bw);
+    }
+    uint32_t settle_ms = live_en ? 2000u : 600u;
+    if (ms_before(now_ms, s->wf_cfg_pend_until) && s->wf_pend_bw[idx] > 0) {
+        if ((now_ms - s->wf_cfg_cmd_ms) >= settle_ms && live_bw == s->wf_pend_bw[idx]) {
+            s->wf_pend_bw[idx] = 0;
+            s->wf_bw[idx] = live_bw;
+        } else {
+            s->wf_bw[idx] = s->wf_pend_bw[idx];
+        }
+    } else {
+        s->wf_pend_bw[idx] = 0;
+        s->wf_bw[idx] = live_bw;
     }
     if (ms_before(now_ms, s->wf_cfg_pend_until) && s->wf_pend_ch[idx] > 0) {
-        if ((now_ms - s->wf_cfg_cmd_ms) >= 2000 && live_ch == s->wf_pend_ch[idx]) {
+        if ((now_ms - s->wf_cfg_cmd_ms) >= settle_ms && live_ch == s->wf_pend_ch[idx]) {
             s->wf_pend_ch[idx] = 0;
             s->wf_ch[idx] = live_ch;
         } else {
@@ -1637,7 +1662,7 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
                 while (s->carrier_n < MAX_CARRIERS && (p = next_obj(p, lim)) != NULL) {
                     const char *e = find_obj_end(p);
                     if (!e) break;
-                    char item[256];
+                    char item[320];
                     size_t l = (size_t)(e - p + 1);
                     if (l >= sizeof(item)) l = sizeof(item) - 1;
                     memcpy(item, p, l); item[l] = 0;
@@ -1645,9 +1670,15 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
                     memset(c, 0, sizeof(*c));
                     json_get(item, "rat", c->rat, sizeof(c->rat));
                     json_get(item, "band", c->band, sizeof(c->band));
-                    c->arfcn  = (int)json_get_int(item, "arfcn", 0);
-                    c->pci    = (int)json_get_int(item, "pci", 0);
-                    c->bw_mhz = (int)json_get_int(item, "bandwidth_mhz", 0);
+                    c->arfcn    = (int)json_get_int(item, "arfcn", 0);
+                    c->pci      = (int)json_get_int(item, "pci", 0);
+                    c->bw_mhz   = (int)json_get_int(item, "bandwidth_mhz", 0);
+                    c->state    = (int)json_get_int(item, "state", 0);
+                    c->ul       = (int)json_get_int(item, "ul", 0);
+                    c->has_rsrp = json_get_opt_double(item, "rsrp", &c->rsrp);
+                    c->has_rsrq = json_get_opt_double(item, "rsrq", &c->rsrq);
+                    c->has_sinr = json_get_opt_double(item, "sinr", &c->sinr);
+                    c->has_rssi = json_get_opt_double(item, "rssi", &c->rssi);
                     p = e + 1;
                 }
             }
@@ -2187,6 +2218,7 @@ void state_act_wifi_txpower(u60_state_t *s, int dbm, uint32_t now_ms)
     s->wf_pend_txp = dbm;
     s->wf_pend_cc[0] = '\0';
     memset(s->wf_pend_ch, 0, sizeof(s->wf_pend_ch));
+    memset(s->wf_pend_bw, 0, sizeof(s->wf_pend_bw));
     s->wf_cfg_cmd_ms = now_ms;
     s->wf_cfg_pend_until = ms_deadline(now_ms, 12000);
     char cmd[256];
@@ -2202,6 +2234,7 @@ void state_act_wifi_country(u60_state_t *s, const char *cc, uint32_t now_ms)
     snprintf(s->wf_pend_cc, sizeof(s->wf_pend_cc), "%s", cc);
     s->wf_pend_txp = 0;
     memset(s->wf_pend_ch, 0, sizeof(s->wf_pend_ch));
+    memset(s->wf_pend_bw, 0, sizeof(s->wf_pend_bw));
     s->wf_cfg_cmd_ms = now_ms;
     s->wf_cfg_pend_until = ms_deadline(now_ms, 12000);
     if (!strcmp(cc, "CN") && s->wf_en[2]) {
@@ -2235,20 +2268,48 @@ void state_act_wifi_set_channel(u60_state_t *s, int band_idx, int ch, uint32_t n
     if (!s || band_idx < 0 || band_idx > 2 || ch <= 0) return;
     static const char *const bkeys[3] = { "2g", "5g", "6g" };
     s->wf_ch[band_idx] = ch;
-    if (band_idx == 1 && ch >= 149 && s->wf_bw[1] > 80)
-        s->wf_bw[1] = 80;
-    if (s->wf_en[band_idx]) {
-        s->wf_pend_ch[band_idx] = ch;
-        s->wf_pend_txp = 0;
-        s->wf_pend_cc[0] = '\0';
-        s->wf_cfg_cmd_ms = now_ms;
-        s->wf_cfg_pend_until = ms_deadline(now_ms, 12000);
-    } else {
-        s->wf_pend_ch[band_idx] = 0;
+    if (band_idx == 1) {
+        if (ch == 165 && s->wf_bw[1] > 20) {
+            s->wf_bw[1] = 20;
+            s->wf_pend_bw[1] = 20;
+        } else if (ch >= 149 && s->wf_bw[1] > 80) {
+            s->wf_bw[1] = 80;
+            s->wf_pend_bw[1] = 80;
+        }
     }
+    s->wf_pend_ch[band_idx] = ch;
+    s->wf_pend_txp = 0;
+    s->wf_pend_cc[0] = '\0';
+    s->wf_cfg_cmd_ms = now_ms;
+    s->wf_cfg_pend_until = ms_deadline(now_ms, s->wf_en[band_idx] ? 12000 : 3500);
     build_wifi_qr_payload(s);
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "/usr/bin/u60-ctl wifi-set-channel %s %d", bkeys[band_idx], ch);
+    run_bg(cmd);
+}
+
+void state_act_wifi_set_bw(u60_state_t *s, int band_idx, int bw_mhz, uint32_t now_ms)
+{
+    if (!s || band_idx < 0 || band_idx > 2 || bw_mhz <= 0) return;
+    static const char *const bkeys[3] = { "2g", "5g", "6g" };
+    s->wf_bw[band_idx] = bw_mhz;
+    s->wf_pend_bw[band_idx] = bw_mhz;
+    if (band_idx == 1) {
+        int cur_ch = s->wf_ch[1] > 0 ? s->wf_ch[1] : 36;
+        if (bw_mhz == 160 && (cur_ch >= 132 || (!strcmp(s->wifi_country, "CN") && cur_ch >= 100))) {
+            s->wf_ch[1] = 36;
+            s->wf_pend_ch[1] = 36;
+        } else if (bw_mhz > 20 && cur_ch == 165) {
+            s->wf_ch[1] = 149;
+            s->wf_pend_ch[1] = 149;
+        }
+    }
+    s->wf_pend_txp = 0;
+    s->wf_pend_cc[0] = '\0';
+    s->wf_cfg_cmd_ms = now_ms;
+    s->wf_cfg_pend_until = ms_deadline(now_ms, s->wf_en[band_idx] ? 12000 : 3500);
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "/usr/bin/u60-ctl wifi-set-htmode %s EHT%d", bkeys[band_idx], bw_mhz);
     run_bg(cmd);
 }
 

@@ -3305,6 +3305,15 @@ if (cmd == 'signaling') {
 	}
 	spawn_detached(`/usr/sbin/u60-wifi-mgr set-channel ${band} ${ch}`, '/tmp/u60-wifi-chan.log');
 	print(sprintf('%J\n', { ok: true, band, channel: ch }));
+} else if (cmd == 'wifi-set-htmode') {
+	let band = replace(lc(trim('' + (ARGV[1] || '5g'))), /[^0-9a-z]/g, '');
+	let ht = replace(uc(trim('' + (ARGV[2] || ''))), /[^0-9A-Z]/g, '');
+	if ((band != '2g' && band != '5g' && band != '6g') || !ht) {
+		print('{"ok":false,"error":"invalid_htmode"}\n');
+		exit(1);
+	}
+	spawn_detached(`/usr/sbin/u60-wifi-mgr set-htmode ${band} ${ht}`, '/tmp/u60-wifi-chan.log');
+	print(sprintf('%J\n', { ok: true, band, htmode: ht }));
 } else if (cmd == 'wifi-rep-scan') {
 	spawn_detached('flock -n /tmp/u60-rep-scan.flock sh -c "rm -f /tmp/u60-rep-scan-done; /usr/sbin/u60-wifi-mgr scan > /tmp/u60-rep-scan.json.tmp && mv /tmp/u60-rep-scan.json.tmp /tmp/u60-rep-scan.json; echo 1 > /tmp/u60-rep-scan-done"', '/tmp/u60-rep-scan.log');
 	print('{"ok":true,"scanning":true}\n');

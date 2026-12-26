@@ -33,11 +33,21 @@ static inline uint32_t ms_deadline(uint32_t now, uint32_t delta_ms)
 }
 
 typedef struct {
-    char rat[12];
-    char band[12];
-    int  arfcn;
-    int  pci;
-    int  bw_mhz;
+    char   rat[12];
+    char   band[12];
+    int    arfcn;
+    int    pci;
+    int    bw_mhz;
+    int    state;
+    int    ul;
+    int    has_rsrp;
+    int    has_rsrq;
+    int    has_sinr;
+    int    has_rssi;
+    double rsrp;
+    double rsrq;
+    double sinr;
+    double rssi;
 } u60_carrier_t;
 
 typedef struct {
@@ -279,6 +289,7 @@ typedef struct {
     uint32_t wf_cfg_cmd_ms;
     int      wf_pend_txp;
     int      wf_pend_ch[3];
+    int      wf_pend_bw[3];
     char     wf_pend_cc[8];
 
     /* Wi-Fi Channel Spectrum Probe */
@@ -469,6 +480,7 @@ void state_act_wifi_txpower(u60_state_t *s, int dbm, uint32_t now_ms);
 void state_act_wifi_country(u60_state_t *s, const char *cc, uint32_t now_ms);
 void state_act_wifi_chan_probe(u60_state_t *s, uint32_t now_ms);
 void state_act_wifi_set_channel(u60_state_t *s, int band_idx, int ch, uint32_t now_ms);
+void state_act_wifi_set_bw(u60_state_t *s, int band_idx, int bw_mhz, uint32_t now_ms);
 void state_act_rep_scan(u60_state_t *s, uint32_t now_ms);
 void state_act_rep_toggle(u60_state_t *s, int enable, uint32_t now_ms);
 void state_act_rep_ap_band(u60_state_t *s, const char *ap_band, uint32_t now_ms);

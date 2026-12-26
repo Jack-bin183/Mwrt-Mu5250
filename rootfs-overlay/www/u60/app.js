@@ -1135,18 +1135,108 @@
     'sig_status', 'sig_list', 'sig_detail', 'sig_export'
   ]);
 
+  const FAST_POLL_ACTIONS = new Set([
+    'status', 'neighbors', 'voice_status', 'sig_status', 'sig_list'
+  ]);
+
+  let connLost = false;
+  let connFailCount = 0;
+  let connLostSince = 0;
+  let connUiTimer = null;
+  let hadEverConnected = false;
+
+  function fmtConnElapsed(ms) {
+    const sec = Math.max(1, Math.floor(ms / 1000));
+    if (sec < 60) return sec + 's';
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return m + 'm ' + (s < 10 ? '0' + s : s) + 's';
+  }
+
+  function refreshConnBannerText() {
+    if (!connLost) return;
+    const subEl = document.getElementById('conn-sub');
+    if (subEl) {
+      const elap = connLostSince ? ('（已断开 ' + fmtConnElapsed(Date.now() - connLostSince) + '）') : '';
+      subEl.textContent = '数据已停止刷新，请检查 Wi‑Fi 或 USB 连接' + elap;
+    }
+    const hdrSub = document.getElementById('hdr-sub');
+    if (hdrSub) {
+      hdrSub.textContent = '连接已断开 · 正在自动重连…';
+    }
+  }
+
+  function markConnAlive() {
+    connFailCount = 0;
+    if (connLost) {
+      connLost = false;
+      connLostSince = 0;
+      if (connUiTimer) {
+        clearInterval(connUiTimer);
+        connUiTimer = null;
+      }
+      const appEl = document.getElementById('app');
+      if (appEl) appEl.classList.remove('is-offline');
+      const banner = document.getElementById('conn-banner');
+      if (banner) banner.classList.add('hidden');
+      const btn = document.getElementById('conn-retry-btn');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '立即重连';
+      }
+      if (hadEverConnected) {
+        toast('已恢复与设备的连接', false);
+      }
+    }
+    hadEverConnected = true;
+  }
+
+  function markConnFailed() {
+    if (isLoginModalOpen()) return;
+    connFailCount++;
+    const need = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 1 : 2;
+    if (!connLost && connFailCount < need) return;
+    if (!connLost) {
+      connLost = true;
+      connLostSince = Date.now();
+      const appEl = document.getElementById('app');
+      if (appEl) appEl.classList.add('is-offline');
+      const banner = document.getElementById('conn-banner');
+      if (banner) banner.classList.remove('hidden');
+      if (!connUiTimer) {
+        connUiTimer = setInterval(refreshConnBannerText, 1000);
+      }
+    }
+    refreshConnBannerText();
+  }
+
   async function api(action, body) {
     const reqToken = token;
     const headers = { 'Accept': 'application/json', 'X-U60-API': '1' };
     if (reqToken) headers['Authorization'] = 'Bearer ' + reqToken;
+    const isWrite = !!(body || !READ_ONLY_ACTIONS.has(action));
+    const timeoutMs = (!isWrite && FAST_POLL_ACTIONS.has(action)) ? 3200 : 15000;
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const tid = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, timeoutMs) : null;
     let opts;
-    if (body || !READ_ONLY_ACTIONS.has(action)) {
+    if (isWrite) {
       headers['Content-Type'] = 'application/json';
       opts = { method: 'POST', headers, credentials: 'same-origin', body: JSON.stringify({ action, ...(body || {}) }) };
     } else {
       opts = { method: 'GET', headers, credentials: 'same-origin' };
     }
-    const r = await fetch(API + '?action=' + encodeURIComponent(action), opts);
+    if (ctrl) opts.signal = ctrl.signal;
+    let r;
+    try {
+      r = await fetch(API + '?action=' + encodeURIComponent(action), opts);
+    } catch (netErr) {
+      if (tid) clearTimeout(tid);
+      const err = new Error('CONN_LOST');
+      err.isConnErr = true;
+      if (isWrite) toast('设备连接已断开，请检查连接后重试', true);
+      throw err;
+    }
+    if (tid) clearTimeout(tid);
     const refTok = r.headers.get('X-U60-Refresh-Token');
     if (refTok && /^[0-9a-f]{32}$/.test(refTok)) {
       token = refTok;
@@ -1158,8 +1248,10 @@
         }
       } catch (e) {}
     }
-    const j = await r.json().catch(() => ({}));
-    if (r.status === 401 || j.auth_required) {
+    const ct = r.headers.get('content-type') || '';
+    const j = await r.json().catch(() => null);
+    if (r.status === 401 || (j && j.auth_required)) {
+      markConnAlive();
       if (token === reqToken) {
         token = '';
         sessionStorage.removeItem('u60_token');
@@ -1167,6 +1259,12 @@
         document.getElementById('login-modal').classList.remove('hidden');
       }
       throw new Error('AUTH');
+    }
+    if (!r.ok || !j || typeof j !== 'object' || (!/application\/json/i.test(ct) && j.ok === undefined)) {
+      const err = new Error('CONN_BAD_GW');
+      err.isConnErr = true;
+      if (isWrite) toast('设备未响应，可能已断开连接', true);
+      throw err;
     }
     return j;
   }
@@ -5164,6 +5262,7 @@
   async function pollStatus(forceRender) {
     try {
       const st = await api('status');
+      markConnAlive();
       const now = Date.now();
       if (now < modePrefOptimisticUntil && modePrefOptimistic != null && st.modem) {
         st.modem.mode_pref = modePrefOptimistic;
@@ -5303,7 +5402,11 @@
           smsPendingReload = true;
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      if (e && e.isConnErr) {
+        markConnFailed();
+      }
+    }
   }
 
   async function pollNeighborsOnce() {
@@ -5465,13 +5568,43 @@
       if (statusPollTimer) clearTimeout(statusPollTimer);
       const delay = (document.visibilityState === 'hidden' || isLoginModalOpen())
         ? 3000
-        : Math.max(150, 1000 - (Date.now() - t0));
+        : (connLost ? 2000 : Math.max(150, 1000 - (Date.now() - t0)));
       statusPollTimer = setTimeout(() => runStatusLoop(false), delay);
     }
   }
 
+  const retryBtn = document.getElementById('conn-retry-btn');
+  if (retryBtn) {
+    retryBtn.onclick = async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = '重连中…';
+      try {
+        await pollStatus(true);
+      } finally {
+        if (connLost) {
+          retryBtn.disabled = false;
+          retryBtn.textContent = '立即重连';
+        }
+      }
+    };
+  }
+
+  window.addEventListener('offline', () => {
+    if (!isLoginModalOpen()) {
+      markConnFailed();
+    }
+  });
+
+  window.addEventListener('online', () => {
+    if (!isLoginModalOpen()) {
+      if (statusPollTimer) clearTimeout(statusPollTimer);
+      runStatusLoop(true);
+    }
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && !isLoginModalOpen()) {
+      if (!connLost) connFailCount = 0;
       if (statusPollTimer) clearTimeout(statusPollTimer);
       runStatusLoop(false);
       if (curTab === 'cell' && cellSub === 'sig') pollSignalingOnce(false);
