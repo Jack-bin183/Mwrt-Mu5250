@@ -5760,7 +5760,53 @@
  	return 0;
  }
  
-@@ -14633,7 +14870,7 @@
+@@ -13768,13 +14005,44 @@
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
++	/* U60_ATH12K_MLO_STA_STATS_ACTIVE_LINK */
+ 	arsta = &ahsta->deflink;
++	if (sta->valid_links && ahsta->links_map) {
++		unsigned long lmap = ahsta->links_map;
++		struct ath12k_link_sta *cand;
++		u8 lid;
++
++		for_each_set_bit(lid, &lmap, IEEE80211_MLD_MAX_NUM_LINKS) {
++			struct ath12k_dp_link_peer_rate_info cinfo = {};
++			struct ath12k *car;
++
++			cand = wiphy_dereference(hw->wiphy, ahsta->link[lid]);
++			if (!cand)
++				continue;
++			car = ath12k_get_ar_by_vif(hw, vif, cand->link_id);
++			if (!car)
++				continue;
++			ath12k_dp_link_peer_get_sta_rate_info_stats(ath12k_ab_to_dp(car->ab),
++								    cand->addr, &cinfo);
++			if ((cinfo.txrate.legacy || cinfo.txrate.nss) &&
++			    (!(rate_info.txrate.legacy || rate_info.txrate.nss) ||
++			     cand->link_id > arsta->link_id)) {
++				arsta = cand;
++				rate_info = cinfo;
++			} else if (!(rate_info.txrate.legacy || rate_info.txrate.nss) &&
++				   cinfo.rssi_comb && !rate_info.rssi_comb) {
++				arsta = cand;
++				rate_info = cinfo;
++			}
++		}
++	}
+ 	ar = ath12k_get_ar_by_vif(hw, vif, arsta->link_id);
+ 	if (!ar)
+ 		return;
+ 
+ 	dp = ath12k_ab_to_dp(ar->ab);
+-	ath12k_dp_link_peer_get_sta_rate_info_stats(dp, arsta->addr, &rate_info);
++	if (!(rate_info.txrate.legacy || rate_info.txrate.nss) && !rate_info.rssi_comb)
++		ath12k_dp_link_peer_get_sta_rate_info_stats(dp, arsta->addr, &rate_info);
+ 
+ 	db2dbm = test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
+ 			  ar->ab->wmi_ab.svc_map);
+@@ -14633,7 +14901,7 @@
  			comb = combinations + 1;
  			memcpy(comb, combinations, sizeof(*comb));
  			comb->num_different_channels = 2;
@@ -5769,7 +5815,7 @@
  		}
  
  		goto out;
-@@ -14924,7 +15161,9 @@
+@@ -14924,7 +15192,9 @@
  	ieee80211_hw_set(hw, REPORTS_LOW_ACK);
  	ieee80211_hw_set(hw, NO_VIRTUAL_MONITOR);
  
