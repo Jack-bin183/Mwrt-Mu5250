@@ -555,7 +555,7 @@ static int sitronix_mu5250_probe(struct i2c_client *client)
 	};
 	struct device *dev = &client->dev;
 	struct sitronix_mu5250_ts *ts;
-	int i, irq, ret;
+	int i, irq, ret, attempt;
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
 		return -EIO;
@@ -598,9 +598,15 @@ static int sitronix_mu5250_probe(struct i2c_client *client)
 		return dev_err_probe(dev, -EINVAL, "no valid touchscreen IRQ\n");
 	client->irq = irq;
 
-	sitronix_hw_reset(ts);
-
-	ret = sitronix_read_device_info(ts);
+	for (attempt = 0; attempt < 3; attempt++) {
+		sitronix_hw_reset(ts);
+		ret = sitronix_read_device_info(ts);
+		if (ret == 0)
+			break;
+		dev_warn(dev, "Sitronix touch IC probe attempt %d/3 failed (%d), retrying\n",
+			 attempt + 1, ret);
+		msleep(50);
+	}
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to communicate with Sitronix touch IC\n");
 

@@ -31,7 +31,9 @@
 #include <linux/regmap.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/soc/qcom/pmic_glink.h>
+#include <linux/soc/qcom/smem.h>
 #include <linux/sysfs.h>
+#include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
 /* PMIC GLINK Battery Charger (MSG_OWNER_BC = 32778 = 0x800a) opcodes */
@@ -2509,47 +2511,72 @@ static struct device_attribute zte_root_attr_ev_otg_pb =
 static struct device_attribute zte_root_attr_ev_pb =
 	__ATTR(event_power_bank_status, 0444, zte_root_ev_pb_show, NULL);
 
+#define MU5250_SMEM_ID_VENDOR0		134U	/* 0x86: XBL boot/PON status struct */
+#define MU5250_SMEM_PON_CHARGER		0xbbU	/* XBL off-mode USB charger marker */
+
 static u32 g_zte_pon_event; /* 1 = KPDPWR / normal boot, 2 = CBLPWR / off-mode USB charger */
 
-static u32 mu5250_detect_pon_event(void)
+static u32 mu5250_detect_pon_event(bool *defer)
 {
-	struct device_node *pon_np;
-	struct platform_device *pon_pdev;
-	struct regmap *rmap;
-	unsigned int pon_r1 = 0, warm_r1 = 0;
+	const u8 *smem;
+	size_t smem_sz = 0;
+
+	if (defer)
+		*defer = false;
 
 	if (strstr(saved_command_line, "androidboot.mode=charger") ||
 	    strstr(saved_command_line, "zte.bootmode=charger"))
 		return 2;
 
-	pon_np = of_find_compatible_node(NULL, NULL, "qcom,pmk8350-pon");
-	if (pon_np) {
-		pon_pdev = of_find_device_by_node(pon_np);
-		of_node_put(pon_np);
-		if (pon_pdev) {
-			rmap = pon_pdev->dev.parent ?
-			       dev_get_regmap(pon_pdev->dev.parent, NULL) : NULL;
-			if (rmap) {
-				/* PMK8550 Gen3 PBS PON_REASON1 @ 0x08c0, WARM_RESET_REASON1 @ 0x08c8:
-				 * BIT(7) = KPDPWR_N (Power key), BIT(5) = USB_CHG / CBLPWR_N */
-				(void)regmap_read(rmap, 0x08c0, &pon_r1);
-				(void)regmap_read(rmap, 0x08c8, &warm_r1);
-				if ((pon_r1 & BIT(5)) && !(pon_r1 & BIT(7)) && warm_r1 == 0) {
-					put_device(&pon_pdev->dev);
-					return 2;
-				}
-			}
-			put_device(&pon_pdev->dev);
-		}
+	/*
+	 * On SDX75 + PMK8550, XBL captures the true cold-boot PON reason before
+	 * PMIC registers are cleared/reused and stores it in SMEM_ID_VENDOR0 (0x86):
+	 *   u16 [0]  : qpnp boot reason word0 (4 = non-charger special boot)
+	 *   u16 [4]  : rebootcause
+	 *   u8  [8]  : boot status event (2 = USB/CBLPWR)
+	 *   u8  [9]  : poff reason
+	 *   u8  [10] : pon marker (0xbb = off-mode USB charger, 0xaa = normal boot)
+	 *   u8  [12] : charger present at XBL boot
+	 * Matches Stock zte_bsp_get_boot_reason(): return 2 iff pon == 0xbb && w0 != 4.
+	 */
+	smem = qcom_smem_get(QCOM_SMEM_HOST_ANY, MU5250_SMEM_ID_VENDOR0, &smem_sz);
+	if (IS_ERR(smem)) {
+		if (PTR_ERR(smem) == -EPROBE_DEFER && defer)
+			*defer = true;
+		return 1;
+	}
+	if (smem && smem_sz >= 16) {
+		u16 w0 = get_unaligned_le16(smem + 0);
+		u16 cause = get_unaligned_le16(smem + 4);
+		u8 ev = smem[8];
+		u8 poff = smem[9];
+		u8 pon = smem[10];
+		u8 chg = smem[12];
+		u32 res = (w0 != 4 && pon == MU5250_SMEM_PON_CHARGER) ? 2U : 1U;
+
+		pr_info("mu5250_power: SMEM_ID_VENDOR0 w0=0x%04x cause=0x%04x ev=%u poff=0x%02x pon=0x%02x chg=%u -> pon_event=%u\n",
+			w0, cause, ev, poff, pon, chg, res);
+		return res;
 	}
 	return 1;
 }
 
+static u32 mu5250_get_pon_event(void)
+{
+	if (!g_zte_pon_event) {
+		bool defer = false;
+		u32 ev = mu5250_detect_pon_event(&defer);
+
+		if (!defer)
+			g_zte_pon_event = ev;
+		return ev;
+	}
+	return g_zte_pon_event;
+}
+
 static ssize_t zte_root_pon_ev_show(struct device *d, struct device_attribute *a, char *buf)
 {
-	if (!g_zte_pon_event)
-		g_zte_pon_event = mu5250_detect_pon_event();
-	return sysfs_emit(buf, "%u\n", g_zte_pon_event);
+	return sysfs_emit(buf, "%u\n", mu5250_get_pon_event());
 }
 
 static ssize_t zte_root_pon_ev_store(struct device *d, struct device_attribute *a,
@@ -2566,9 +2593,7 @@ static struct device_attribute zte_root_attr_ev_pon =
 
 static ssize_t zte_root_boot_show(struct device *d, struct device_attribute *a, char *buf)
 {
-	if (!g_zte_pon_event)
-		g_zte_pon_event = mu5250_detect_pon_event();
-	return sysfs_emit(buf, "0x%x\n", g_zte_pon_event);
+	return sysfs_emit(buf, "0x%x\n", mu5250_get_pon_event());
 }
 static struct device_attribute zte_root_attr_boot =
 	__ATTR(boot, 0444, zte_root_boot_show, NULL);
