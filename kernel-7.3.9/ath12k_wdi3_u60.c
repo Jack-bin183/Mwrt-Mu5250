@@ -1140,6 +1140,7 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 		struct ath12k_link_vif *mld_arvif = NULL;
 		const u8 *mld_laddr = NULL;
 		int mld_best_rank = 0;
+		bool mld_is_link_addr = false;
 
 		if (old_state == IEEE80211_STA_AUTHORIZED) {
 			bool any_auth = false;
@@ -1177,6 +1178,8 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 			if (!arvif)
 				continue;
 			laddr = arsta ? arsta->addr : sta->addr;
+			if (arsta && ether_addr_equal(laddr, sta->addr))
+				mld_is_link_addr = true;
 			ath12k_u60_wdi3_lookup_and_sync_peer(arvif, laddr, NULL, -1,
 							     true, false);
 			is_assoc = (arsta && arsta->is_assoc_link) ||
@@ -1190,7 +1193,12 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 				mld_best_rank = rank;
 			}
 		}
-		if (mld_arvif && mld_laddr)
+		/* AP peers are keyed by MAC, not (MAC, vdev). If a station
+		 * shares its MLD address with a link, the link sync above
+		 * already owns that key. An alias would move it to a different
+		 * vdev and queue a spurious peer purge on every resync.
+		 */
+		if (!mld_is_link_addr && mld_arvif && mld_laddr)
 			ath12k_u60_wdi3_lookup_and_sync_peer_addr(
 				mld_arvif, mld_laddr, sta->addr,
 				sta->addr, -1, true, false);
