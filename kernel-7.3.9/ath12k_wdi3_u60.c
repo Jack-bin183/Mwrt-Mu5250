@@ -501,10 +501,10 @@ static int ath12k_u60_wdi3_on_pipes_activated(void *priv,
 	iowrite32(wbm_srng->u.dst_ring.cached_hp, tx_gsi_db_iomem);
 
 	/* 2. Refresh dedicated Ethernet TCL bank & remap REO IX0/IX2/IX3 to REO2SW4 (SW4) */
-	wdi3->hif_suspended = false;
+	WRITE_ONCE(wdi3->hif_suspended, false);
 	ath12k_u60_wdi3_reserve_tcl_bank(ab);
 	ath12k_u60_wdi3_set_reo_remap(ab, true);
-	wdi3->pipes_activated = true;
+	WRITE_ONCE(wdi3->pipes_activated, true);
 
 	/* 3. Notify FW for any AP vdevs that started before IPA became ready */
 	for (vid = 0; vid < 16; vid++) {
@@ -552,7 +552,7 @@ static void ath12k_u60_wdi3_on_pipes_resumed(void *priv)
 	if (!wdi3)
 		return;
 
-	wdi3->hif_suspended = false;
+	WRITE_ONCE(wdi3->hif_suspended, false);
 	if (!wdi3->pipes_activated)
 		return;
 
@@ -578,13 +578,13 @@ static void ath12k_u60_wdi3_on_pipes_deactivated(void *priv)
 	if (!wdi3 || !wdi3->pipes_activated)
 		return;
 
-	wdi3->pipes_activated = false;
+	WRITE_ONCE(wdi3->pipes_activated, false);
 	if (!test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags) &&
 	    !wdi3->hif_suspended && wdi3->active_ap_vdev_mask != 0)
 		ath12k_u60_wdi3_set_reo_remap(ab, false);
 }
 
-static u32 ath12k_u60_srng_src_queued(struct hal_srng *srng)
+static u32 ath12k_u60_srng_src_sample(struct hal_srng *srng, bool *valid)
 {
 	u32 hp, tp, rsz, esz;
 
@@ -602,20 +602,40 @@ static u32 ath12k_u60_srng_src_queued(struct hal_srng *srng)
 	if (unlikely(hp >= rsz || tp >= rsz))
 		return 0;
 
+	if (valid)
+		*valid = !(hp % esz || tp % esz);
 	if (hp >= tp)
 		return (hp - tp) / esz;
 	return (rsz - tp + hp) / esz;
 }
 
-u32 ath12k_u60_wdi3_rx_buf2_queued(struct ath12k_dp *dp)
+static u32 ath12k_u60_srng_src_queued(struct hal_srng *srng)
+{
+	return ath12k_u60_srng_src_sample(srng, NULL);
+}
+
+u32 ath12k_u60_wdi3_rx_buf2_sample(struct ath12k_dp *dp, bool *active_valid)
 {
 	struct ath12k_u60_wdi3 *wdi3 = dp ? dp->u60_wdi3 : NULL;
+	struct hal_srng *srng;
 
+	if (active_valid)
+		*active_valid = false;
 	if (!wdi3 || !wdi3->rx_refill_ring.vaddr_unaligned)
 		return 0;
 
-	return ath12k_u60_srng_src_queued(
-		&wdi3->ab->hal.srng_list[wdi3->rx_refill_ring.ring_id]);
+	srng = &wdi3->ab->hal.srng_list[wdi3->rx_refill_ring.ring_id];
+	/* Activation survives a pause. IPA clears pipes_active on pause. */
+	if (active_valid && (!READ_ONCE(wdi3->pipes_activated) ||
+			     READ_ONCE(wdi3->hif_suspended) ||
+			     !ipa_u60_wdi3_pipes_active()))
+		active_valid = NULL;
+	return ath12k_u60_srng_src_sample(srng, active_valid);
+}
+
+u32 ath12k_u60_wdi3_rx_buf2_queued(struct ath12k_dp *dp)
+{
+	return ath12k_u60_wdi3_rx_buf2_sample(dp, NULL);
 }
 EXPORT_SYMBOL(ath12k_u60_wdi3_rx_buf2_queued);
 
@@ -756,7 +776,7 @@ void ath12k_u60_wdi3_pre_suspend(struct ath12k_base *ab)
 	 * BAR0 were guaranteed awake). Do NOT touch IPA/GSI MMIO here because
 	 * 1e00000.ipa suspends before 0000:01:00.0 in dpm_list.
 	 */
-	wdi3->hif_suspended = true;
+	WRITE_ONCE(wdi3->hif_suspended, true);
 }
 
 int ath12k_u60_wdi3_htt_setup(struct ath12k_base *ab)
@@ -771,7 +791,7 @@ int ath12k_u60_wdi3_htt_setup(struct ath12k_base *ab)
 	if (!wdi3)
 		return 0;
 
-	wdi3->hif_suspended = false;
+	WRITE_ONCE(wdi3->hif_suspended, false);
 	wdi3->offload_sent_vdev_mask = 0;
 	ath12k_u60_wdi3_map_reo3(ab);
 
