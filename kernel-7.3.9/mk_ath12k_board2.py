@@ -36,9 +36,9 @@ def pack_ie(ie_id: int, payload: bytes) -> bytes:
     return struct.pack("<II", ie_id, len(payload)) + pad4(payload)
 
 
-def validate_regdb(regdb_bytes: bytes) -> None:
+def validate_regdb(regdb_bytes: bytes) -> bool:
     """
-    Validate Qualcomm WCN7850 binary regulatory database (`regdb.bin`).
+    Validate the WCN7850 regdb container and return whether XOR16 matches.
     Bytes [0:2] are a 16-bit little-endian XOR checksum (e.g. 0xf7e9 on Stock B27,
     0x7b7d on Stock B31) such that XORing all 16-bit words across the file yields
     0xffff, followed by the table format version at bytes [2:4].
@@ -75,6 +75,7 @@ def validate_regdb(regdb_bytes: bytes) -> None:
         raise ValueError(
             f"Invalid WCN7850 regdb.bin (size={len(regdb_bytes)} B, xor16=0x{xor16:04x}, head={hdr_hex})"
         )
+    return xor16 == 0xFFFF
 
 
 def build_board2(bdf_bytes: bytes, regdb_bytes: bytes) -> bytes:
@@ -148,7 +149,9 @@ def verify_board2_like_kernel(blob: bytes, target_name: str, target_ie: int) -> 
 
 def patch_regdb_wcn7850_mlo_sap(raw_bytes: bytes) -> bytes:
     """
-    Clear 5 GHz DFS radar/passive bits in the embedded WCN7850 regulatory
+    Preserve the stock B04 database with 156 rules and four zero slots.
+    For the original 160-rule layout, clear 5 GHz DFS radar/passive bits
+    in the embedded WCN7850 regulatory
     database (`regdb.bin` v4, 24278 B) and recompute the 16-bit XOR checksum.
 
     Why this is required on WCN7850 (`WLAN.HMT.1.1.c5-00302`):
@@ -159,7 +162,7 @@ def patch_regdb_wcn7850_mlo_sap(raw_bytes: bytes) -> bytes:
       (such as CH36 EHT160 overlapping 5250..5330 MHz under US/CN/ETSI/JP),
       causing Wi-Fi 7 clients to downgrade to single-link 5 GHz.
     """
-    validate_regdb(raw_bytes)
+    checksum_ok = validate_regdb(raw_bytes)
     csum, ver = struct.unpack_from("<HH", raw_bytes, 0)
     if ver != 4 or len(raw_bytes) != 24278:
         raise ValueError(
@@ -174,6 +177,14 @@ def patch_regdb_wcn7850_mlo_sap(raw_bytes: bytes) -> bytes:
     rules5g_cnt = 160
     for i in range(rules5g_cnt):
         off = rules5g_base + i * 12
+        # HK B04 has 156 valid rules followed by four entirely empty slots.
+        # Return the original bytes, never the partially modified buffer.
+        if i == 156 and not any(raw_bytes[off:rules5g_base + rules5g_cnt * 12]):
+            if not checksum_ok:
+                raise ValueError("Bad checksum on 156-rule WCN7850 regdb.bin")
+            print("[WARN] 156 5G rules + 4 empty slots: keeping stock regdb.bin "
+                  "unchanged, skipping the MLO SAP DFS patch")
+            return raw_bytes
         s_freq, e_freq, max_bw = struct.unpack_from("<HHH", buf, off)
         if not (4900 <= s_freq < e_freq <= 7200 and max_bw in (10, 20, 40, 80, 160, 320)):
             raise ValueError(
