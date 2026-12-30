@@ -8122,7 +8122,21 @@
  
  	ret = ath12k_mac_vdev_setup_sync(ar);
  	if (ret) {
-@@ -11495,14 +13014,19 @@
+@@ -11485,7 +13004,12 @@
+ 						   &arvif->reg_tpc_info);
+ 	}
+ 
+-	ar->num_started_vdevs++;
++	/* A channel restart keeps the same started vdev. Counting it
++	 * twice leaves the VDEV stats waiter expecting a phantom entry.
++	 */
++	if (!restart)
++		ar->num_started_vdevs++;
++
+ 	ath12k_dbg(ab, ATH12K_DBG_MAC,  "vdev %pM started, vdev_id %d\n",
+ 		   ahvif->vif->addr, arvif->vdev_id);
+ 
+@@ -11495,14 +13019,19 @@
  	 * during CAC.
  	 */
  	/* TODO: Set the flag for other interface types as required */
@@ -8143,7 +8157,7 @@
  	}
  
  	ret = ath12k_mac_set_txbf_conf(arvif);
-@@ -11510,6 +13034,12 @@
+@@ -11510,6 +13039,12 @@
  		ath12k_warn(ab, "failed to set txbf conf for vdev %d: %d\n",
  			    arvif->vdev_id, ret);
  
@@ -8156,7 +8170,7 @@
  	return 0;
  }
  
-@@ -13768,13 +15298,56 @@
+@@ -13768,13 +15303,56 @@
  
  	lockdep_assert_wiphy(hw->wiphy);
  
@@ -8214,7 +8228,7 @@
  
  	db2dbm = test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
  			  ar->ab->wmi_ab.svc_map);
-@@ -13816,6 +15389,11 @@
+@@ -13816,6 +15394,11 @@
  		ath12k_fw_stats_reset(ar);
  	}
  
@@ -8226,7 +8240,7 @@
  	params.stats_id = WMI_REQUEST_RSSI_PER_CHAIN_STAT;
  	if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL)) &&
  	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
-@@ -13833,12 +15411,20 @@
+@@ -13833,12 +15416,20 @@
  		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
  	}
  
@@ -8253,7 +8267,7 @@
  
  	spin_lock_bh(&dp->dp_lock);
  	peer = ath12k_dp_link_peer_find_by_addr(dp, arsta->addr);
-@@ -13915,12 +15501,24 @@
+@@ -13915,12 +15506,24 @@
  		link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
  	}
  
@@ -8283,7 +8297,7 @@
  
  	link_sinfo->tx_retries = peer->tx_retry_count;
  	link_sinfo->tx_failed = peer->tx_retry_failed;
-@@ -14633,7 +16231,7 @@
+@@ -14633,7 +16236,7 @@
  			comb = combinations + 1;
  			memcpy(comb, combinations, sizeof(*comb));
  			comb->num_different_channels = 2;
@@ -8292,7 +8306,7 @@
  		}
  
  		goto out;
-@@ -14743,7 +16341,9 @@
+@@ -14743,7 +16346,9 @@
  		.extended_capabilities_len =
  				sizeof(ath12k_if_types_ext_capa_ap),
  		.eml_capabilities = 0,
@@ -8303,7 +8317,7 @@
  	},
  };
  
-@@ -14924,7 +16524,9 @@
+@@ -14924,7 +16529,9 @@
  	ieee80211_hw_set(hw, REPORTS_LOW_ACK);
  	ieee80211_hw_set(hw, NO_VIRTUAL_MONITOR);
  
@@ -8314,7 +8328,7 @@
  		ieee80211_hw_set(hw, SUPPORTS_TX_ENCAP_OFFLOAD);
  		ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
  	}
-@@ -14970,8 +16572,20 @@
+@@ -14970,8 +16577,20 @@
  	 * WMI_SERVICE_READY_EXT2_EVENT if single_chip_mlo_supp is set.
  	 */
  	if (ab->ag->mlo_capable) {
@@ -8337,7 +8351,7 @@
  		wiphy->flags |= WIPHY_FLAG_SUPPORTS_MLO;
  
  		ieee80211_hw_set(hw, MLO_MCAST_MULTI_LINK_TX);
-@@ -14989,6 +16603,8 @@
+@@ -14989,6 +16608,8 @@
  	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
  	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_STA_TX_PWR);
  	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_ACK_SIGNAL_SUPPORT);
@@ -8346,7 +8360,7 @@
  	if (test_bit(WMI_TLV_SERVICE_BSS_COLOR_OFFLOAD,
  		     ab->wmi_ab.svc_map)) {
  		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_BSS_COLOR);
-@@ -15417,6 +17033,19 @@
+@@ -15417,6 +17038,19 @@
  
  		ag->hw_links[ar->hw_link_id].device_id = ab->device_id;
  		ag->hw_links[ar->hw_link_id].pdev_idx = pdev_idx;
