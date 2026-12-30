@@ -5334,7 +5334,8 @@ bool ipa_u60_wdi3_rx_exception(struct ipa_endpoint *endpoint,
 	skb->protocol = eth_type_trans(skb, ndev);
 	skb->ip_summed = CHECKSUM_NONE;
 
-	netif_receive_skb(skb);
+	/* U60_IPA_WDI3_EXC_NAPI_GRO */
+	napi_gro_receive(&endpoint->ipa->gsi.channel[endpoint->channel_id].napi, skb);
 	rcu_read_unlock();
 	return true;
 }
@@ -7790,7 +7791,8 @@ bool ipa_u60_usb_gsi_rx_exception(struct ipa_endpoint *endpoint,
 
 	skb->protocol = eth_type_trans(skb, ndev);
 	skb->ip_summed = CHECKSUM_NONE;
-	netif_receive_skb(skb);
+	/* U60_IPA_USB_GSI_EXC_NAPI_GRO */
+	napi_gro_receive(&endpoint->ipa->gsi.channel[endpoint->channel_id].napi, skb);
 	return true;
 }
 EXPORT_SYMBOL_GPL(ipa_u60_usb_gsi_rx_exception);

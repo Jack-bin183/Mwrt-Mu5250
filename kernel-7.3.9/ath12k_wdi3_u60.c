@@ -119,10 +119,37 @@ void ath12k_u60_wdi3_reserve_tcl_bank(struct ath12k_base *ab)
 {
 	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
 	u32 bank_config = 0;
+	u32 ctrl_reg_val, addr;
 	u8 bank_id;
+	int i;
 
 	if (!ath12k_u60_is_wcn7850_pci(ab) || dp->num_bank_profiles < 2)
 		return;
+
+	/* Program DSCP_TID_MAP table 1 to map all 64 DSCP values to TID 0 (AC_BE).
+	 * WDI3 TCL5 runs with TID_OVERWRITE=0; normalizing carrier downlink DSCP
+	 * markings (e.g. AF21/EF/CS6 on 5G cellular) to TID 0 keeps hardware-offloaded
+	 * flows inside the primary EHT A-MPDU BA window and prevents WCN7850 from
+	 * dropping non-zero TIDs when steering to a non-assoc MLO partner link.
+	 */
+	ctrl_reg_val = ath12k_hif_read32(ab, HAL_SEQ_WCSS_UMAC_TCL_REG +
+					 HAL_TCL1_RING_CMN_CTRL_REG);
+	ctrl_reg_val |= HAL_TCL1_RING_CMN_CTRL_DSCP_TID_MAP_PROG_EN;
+	ath12k_hif_write32(ab, HAL_SEQ_WCSS_UMAC_TCL_REG +
+			   HAL_TCL1_RING_CMN_CTRL_REG, ctrl_reg_val);
+
+	addr = HAL_SEQ_WCSS_UMAC_TCL_REG + HAL_TCL1_RING_DSCP_TID_MAP +
+	       (4 * 1 * (HAL_DSCP_TID_TBL_SIZE / 4));
+	for (i = 0; i < HAL_DSCP_TID_TBL_SIZE; i += 4) {
+		ath12k_hif_write32(ab, addr, 0);
+		addr += 4;
+	}
+
+	ctrl_reg_val = ath12k_hif_read32(ab, HAL_SEQ_WCSS_UMAC_TCL_REG +
+					 HAL_TCL1_RING_CMN_CTRL_REG);
+	ctrl_reg_val &= ~HAL_TCL1_RING_CMN_CTRL_DSCP_TID_MAP_PROG_EN;
+	ath12k_hif_write32(ab, HAL_SEQ_WCSS_UMAC_TCL_REG +
+			   HAL_TCL1_RING_CMN_CTRL_REG, ctrl_reg_val);
 
 	bank_id = dp->num_bank_profiles - 1;
 	dp->bank_profiles[bank_id].is_configured = true;
@@ -131,7 +158,8 @@ void ath12k_u60_wdi3_reserve_tcl_bank(struct ath12k_base *ab)
 	bank_config = u32_encode_bits(HAL_TCL_ENCAP_TYPE_ETHERNET,
 				      HAL_TX_BANK_CONFIG_ENCAP_TYPE) |
 		      u32_encode_bits(1, HAL_TX_BANK_CONFIG_ADDRX_EN) |
-		      u32_encode_bits(1, HAL_TX_BANK_CONFIG_ADDRY_EN);
+		      u32_encode_bits(1, HAL_TX_BANK_CONFIG_ADDRY_EN) |
+		      u32_encode_bits(1, HAL_TX_BANK_CONFIG_DSCP_TIP_MAP_ID);
 	dp->bank_profiles[bank_id].bank_config = bank_config;
 
 	ath12k_hal_tx_configure_bank_register(ab, bank_config, bank_id);
@@ -1118,15 +1146,14 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 					   link_id == ahsta->assoc_link_id;
 				rank = ath12k_u60_wdi3_arvif_band_rank(hw, vif, arvif,
 								       is_assoc);
-				if (!ether_addr_equal(laddr, sta->addr) &&
-				    rank > mld_best_rank) {
+				if (rank > mld_best_rank) {
 					mld_arvif = arvif;
 					mld_laddr = laddr;
 					mld_plink = plink;
 					mld_best_rank = rank;
 				}
 			}
-			if (mld_arvif && mld_laddr)
+			if (is_mld && mld_arvif && mld_laddr)
 				ath12k_u60_wdi3_lookup_and_sync_peer_addr(
 					mld_arvif, mld_laddr, sta->addr,
 					mld_mac, mld_plink, true, true);
@@ -1172,7 +1199,8 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 
 				arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
 				arsta = wiphy_dereference(hw->wiphy, ahsta->link[link_id]);
-				if (!arvif || !arvif->ar || !arsta)
+				if (!arvif || !arvif->ar || !arsta ||
+				    arsta->u60_mlo_dormant_fw_skip)
 					continue;
 				dp = ath12k_ab_to_dp(arvif->ar->ab);
 				spin_lock_bh(&dp->dp_lock);
@@ -1195,7 +1223,7 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 
 			arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
 			arsta = wiphy_dereference(hw->wiphy, ahsta->link[link_id]);
-			if (!arvif)
+			if (!arvif || (arsta && arsta->u60_mlo_dormant_fw_skip))
 				continue;
 			laddr = arsta ? arsta->addr : sta->addr;
 			if (arsta && ether_addr_equal(laddr, sta->addr))
@@ -1206,8 +1234,7 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 				   link_id == ahsta->assoc_link_id;
 			rank = ath12k_u60_wdi3_arvif_band_rank(hw, vif, arvif,
 							       is_assoc);
-			if (arsta && !ether_addr_equal(arsta->addr, sta->addr) &&
-			    rank > mld_best_rank) {
+			if (arsta && rank > mld_best_rank) {
 				mld_arvif = arvif;
 				mld_laddr = arsta->addr;
 				mld_best_rank = rank;
@@ -1218,7 +1245,7 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 		 * already owns that key. An alias would move it to a different
 		 * vdev and queue a spurious peer purge on every resync.
 		 */
-		if (!mld_is_link_addr && mld_arvif && mld_laddr)
+		if (sta->mlo && !mld_is_link_addr && mld_arvif && mld_laddr)
 			ath12k_u60_wdi3_lookup_and_sync_peer_addr(
 				mld_arvif, mld_laddr, sta->addr,
 				sta->addr, -1, true, false);
@@ -1234,7 +1261,7 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 				evicted = true;
 				continue;
 			}
-			if (arsta)
+			if (arsta && !arsta->u60_mlo_dormant_fw_skip)
 				ath12k_u60_wdi3_lookup_and_sync_peer(arvif,
 								     arsta->addr,
 								     NULL, -1,

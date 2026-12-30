@@ -466,10 +466,22 @@ else
     done
 fi
 
-# Rotate previous Mainline 7.3.9 persistent flight-recorder logs in $STATE_DIR (visible in both 7.3.9 & 5.15!)
-[ -s "$STATE_DIR/ml-kmsg.log" ] && cp -pf "$STATE_DIR/ml-kmsg.log" "$STATE_DIR/ml-kmsg.prev.log" 2>/dev/null || true
-[ -s "$STATE_DIR/ml-wifi-diag.log" ] && cp -pf "$STATE_DIR/ml-wifi-diag.log" "$STATE_DIR/ml-wifi-diag.prev.log" 2>/dev/null || true
-: > "$STATE_DIR/ml-kmsg.log" 2>/dev/null || true
+# Rotate previous Mainline 7.3.9 persistent flight-recorder logs in $STATE_DIR across 4 historical boots
+# (prev <- prev.1 <- prev.2 <- prev.3) so a 2-boot sequence (abnormal reboot -> forced cold reboot) never
+# overwrites the original crash boot's kmsg!
+rotate_boot_log() {
+    _base="$1"
+    [ -s "${_base}.prev.2.log" ] && cp -pf "${_base}.prev.2.log" "${_base}.prev.3.log" 2>/dev/null || true
+    [ -s "${_base}.prev.1.log" ] && cp -pf "${_base}.prev.1.log" "${_base}.prev.2.log" 2>/dev/null || true
+    [ -s "${_base}.prev.log" ]   && cp -pf "${_base}.prev.log"   "${_base}.prev.1.log" 2>/dev/null || true
+    [ -s "${_base}.log" ]        && cp -pf "${_base}.log"        "${_base}.prev.log"   2>/dev/null || true
+}
+rotate_boot_log "$STATE_DIR/ml-kmsg"
+rotate_boot_log "$STATE_DIR/ml-wifi-diag"
+_rtc_ep="$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null || echo 0)"
+_cmdline="$(cat /proc/cmdline 2>/dev/null || echo '')"
+printf '=== ML-KMSG BOOT START %s | rtc_epoch=%s | slot=%s | mode=%s ===\ncmdline: %s\n' \
+    "$(uname -a)" "$_rtc_ep" "$BOOT_SLOT" "$BOOT_MODE" "$_cmdline" > "$STATE_DIR/ml-kmsg.log" 2>/dev/null || true
 printf '=== ML-WIFI-DIAG START %s (mode=%s) ===\n' "$(uname -a)" "$BOOT_MODE" > "$STATE_DIR/ml-wifi-diag.log" 2>/dev/null || true
 dd if=/dev/kmsg bs=8192 >> "$STATE_DIR/ml-kmsg.log" 2>/dev/null </dev/null &
 KMSG_REC_PID=$!
@@ -477,9 +489,12 @@ KMSG_REC_PID=$!
 # Archive any preserved pstore/ramoops records from the previous boot before continuing
 if ls /sys/fs/pstore/* >/dev/null 2>&1; then
     [ -f /data/mainline-pstore-last.log ] && cp -pf /data/mainline-pstore-last.log /data/mainline-pstore-prev.log 2>/dev/null || true
-    [ -f "$STATE_DIR/ml-pstore-last.log" ] && cp -pf "$STATE_DIR/ml-pstore-last.log" "$STATE_DIR/ml-pstore-prev.log" 2>/dev/null || true
+    [ -s "$STATE_DIR/ml-pstore-prev.2.log" ] && cp -pf "$STATE_DIR/ml-pstore-prev.2.log" "$STATE_DIR/ml-pstore-prev.3.log" 2>/dev/null || true
+    [ -s "$STATE_DIR/ml-pstore-prev.1.log" ] && cp -pf "$STATE_DIR/ml-pstore-prev.1.log" "$STATE_DIR/ml-pstore-prev.2.log" 2>/dev/null || true
+    [ -s "$STATE_DIR/ml-pstore-prev.log" ]   && cp -pf "$STATE_DIR/ml-pstore-prev.log"   "$STATE_DIR/ml-pstore-prev.1.log" 2>/dev/null || true
+    [ -s "$STATE_DIR/ml-pstore-last.log" ]   && cp -pf "$STATE_DIR/ml-pstore-last.log"   "$STATE_DIR/ml-pstore-prev.log"   2>/dev/null || true
     {
-        echo "=== PSTORE ARCHIVE AT STAGE-1 START ($(uname -a)) ==="
+        echo "=== PSTORE ARCHIVE AT STAGE-1 START ($(uname -a)) | rtc_epoch=$_rtc_ep ==="
         for pf in /sys/fs/pstore/*; do
             [ -f "$pf" ] || continue
             echo "--- $pf ($(wc -c < "$pf" 2>/dev/null || echo 0) B) ---"
@@ -488,7 +503,7 @@ if ls /sys/fs/pstore/* >/dev/null 2>&1; then
         done
     } > /data/mainline-pstore-last.log 2>/dev/null || true
     cp -pf /data/mainline-pstore-last.log "$STATE_DIR/ml-pstore-last.log" 2>/dev/null || true
-    rm -f /sys/fs/pstore/dmesg-ramoops-* /sys/fs/pstore/console-ramoops-* 2>/dev/null || true
+    rm -f /sys/fs/pstore/dmesg-ramoops-* /sys/fs/pstore/console-ramoops-* /sys/fs/pstore/pmsg-ramoops-* 2>/dev/null || true
     sync
     klog "Archived /sys/fs/pstore/* to $STATE_DIR/ml-pstore-last.log"
 fi
@@ -803,7 +818,7 @@ if [ "$BOOT_MODE" = "prod" ] && [ -d "$CUSTOM_BASE" ]; then
         _mig="/tmp/.u60-ov-mig"
         rm -rf "$_mig"
         mkdir -p "$_mig"
-        for _kp in etc/config etc/honk etc/tailscale etc/dropbear etc/crontabs etc/shadow etc/sysupgrade.conf; do
+        for _kp in etc/config etc/tailscale etc/dropbear etc/crontabs etc/shadow etc/sysupgrade.conf; do
             if [ -e "$OV_UPPER/$_kp" ]; then
                 mkdir -p "$_mig/$(dirname "$_kp")"
                 cp -af "$OV_UPPER/$_kp" "$_mig/$_kp" 2>/dev/null || true
