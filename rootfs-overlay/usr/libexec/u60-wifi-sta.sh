@@ -36,7 +36,7 @@ sleep 1
 ip link set dev "$IFACE" up 2>/dev/null || :
 
 rm -f "/var/run/wpa_supplicant/${IFACE}" "$READY_STAMP"
-# Bound the STA supplicant only. Both loader paths below replace this shell.
+# Bound the STA supplicant only. All loader paths below replace this shell.
 # BusyBox ash uses KiB for -v. Keep tighter inherited limits and the hard limit.
 limit_sta_address_space() {
 	local current cap=131072
@@ -50,6 +50,10 @@ limit_sta_address_space() {
 }
 
 limit_sta_address_space || logger -t u60-wifi-sta "Cannot limit supplicant address space"
+# Prefer the OBSS-fixed STA build. Older packages still use the system wpad.
+if [ -x /usr/libexec/u60-sta/wpa_supplicant ]; then
+	exec /usr/libexec/u60-sta/wpa_supplicant -D nl80211 -i "$IFACE" -c "$CONF"
+fi
 if [ -x /proc/1/root/usr/sbin/wpa_supplicant ] && [ -x /proc/1/root/lib/ld-musl-aarch64.so.1 ]; then
 	exec /proc/1/root/lib/ld-musl-aarch64.so.1 --library-path /proc/1/root/usr/lib:/proc/1/root/lib /proc/1/root/usr/sbin/wpa_supplicant -D nl80211 -i "$IFACE" -c "$CONF"
 fi

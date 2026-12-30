@@ -195,6 +195,10 @@ CC="$TC_DIR/bin/aarch64-openwrt-linux-musl-gcc"
 AR="$TC_DIR/bin/aarch64-openwrt-linux-musl-ar"
 STRIP="$TC_DIR/bin/aarch64-openwrt-linux-musl-strip"
 
+# A separate STA binary preserves the exact wpad used by the AP's MLO fixes.
+bash "$REPO_ROOT/scripts/build-repeater-supplicant.sh" \
+    "$OPENWRT_DIR" "$WORK_DIR" "$OUT_BIN_DIR" "$JOBS"
+
 # ------------------------------------------------------------------------------
 # Step 2: Cross-Compile Static FreeType 2.13.3 for Native 60 FPS LCD UI
 # ------------------------------------------------------------------------------

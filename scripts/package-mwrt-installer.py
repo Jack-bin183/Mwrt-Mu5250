@@ -40,6 +40,7 @@ CUSTOM_BIN_MAP = {
 }
 
 OPTIONAL_BIN_MAP = {
+    "usr/libexec/u60-sta/wpa_supplicant": BIN_DIR / "u60-wpa-supplicant",
     "sbin/procd": BIN_DIR / "procd",
     "usr/bin/dropbearconvert": BIN_DIR / "dropbearconvert",
     "usr/libexec/luci-speedtest/better-speedtest": BIN_DIR / "better-speedtest",

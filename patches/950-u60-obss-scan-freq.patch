@@ -1,0 +1,71 @@
+wpa_supplicant: use the current BSS for OBSS when assoc_freq is unset
+
+The OBSS timer is armed using current_bss->freq, but channel selection
+uses assoc_freq. On an MLO STA these can be 2462 and 0 respectively.
+Use the same BSS as a fallback for this calculation only. Do not send
+a wildcard or empty scan if there are no eligible channels. Keep the
+timer armed for subsequent measurements.
+
+--- a/wpa_supplicant/sme.c
++++ b/wpa_supplicant/sme.c
+@@ -3224,6 +3224,12 @@
+ 	struct hostapd_hw_modes *mode;
+ 	int count, i;
+ 	int start, end;
++	int assoc_freq = wpa_s->assoc_freq;
++
++	/* The OBSS timer uses the current 2.4 GHz BSS. With MLO, the
++	 * interface-wide association frequency can still be zero. */
++	if (!assoc_freq && wpa_s->current_bss)
++		assoc_freq = wpa_s->current_bss->freq;
+ 
+ 	mode = get_mode(wpa_s->hw.modes, wpa_s->hw.num_modes,
+ 			HOSTAPD_MODE_IEEE80211G, false);
+@@ -3249,15 +3255,15 @@
+ 		}
+ 	}
+ 
+-	start = wpa_s->assoc_freq - 10;
+-	end = wpa_s->assoc_freq + 10;
++	start = assoc_freq - 10;
++	end = assoc_freq + 10;
+ 	switch (wpa_s->sme.ht_sec_chan) {
+ 	case HT_SEC_CHAN_UNKNOWN:
+ 		/* HT40+ possible on channels 1..9 */
+-		if (wpa_s->assoc_freq <= 2452)
++		if (assoc_freq <= 2452)
+ 			start -= 20;
+ 		/* HT40- possible on channels 5-13 */
+-		if (wpa_s->assoc_freq >= 2432)
++		if (assoc_freq >= 2432)
+ 			end += 20;
+ 		break;
+ 	case HT_SEC_CHAN_ABOVE:
+@@ -3269,7 +3275,7 @@
+ 	}
+ 	wpa_printf(MSG_DEBUG,
+ 		   "OBSS: assoc_freq %d possible affected range %d-%d",
+-		   wpa_s->assoc_freq, start, end);
++		   assoc_freq, start, end);
+ 
+ 	params->freqs = os_calloc(mode->num_channels + 1, sizeof(int));
+ 	if (params->freqs == NULL)
+@@ -3299,6 +3305,10 @@
+ 
+ 	os_memset(&params, 0, sizeof(params));
+ 	wpa_obss_scan_freqs_list(wpa_s, &params);
++	if (!params.freqs || !params.freqs[0]) {
++		wpa_printf(MSG_DEBUG, "SME OBSS: No affected channels");
++		goto out;
++	}
+ 	params.low_priority = 1;
+ 	wpa_printf(MSG_DEBUG, "SME OBSS: Request an OBSS scan");
+ 
+@@ -3306,6 +3316,7 @@
+ 		wpa_printf(MSG_DEBUG, "SME OBSS: Failed to trigger scan");
+ 	else
+ 		wpa_s->sme.sched_obss_scan = 1;
++out:
+ 	os_free(params.freqs);
+ 
+ 	eloop_register_timeout(wpa_s->sme.obss_scan_int, 0,
