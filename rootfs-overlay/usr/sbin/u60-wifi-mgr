@@ -1,7 +1,7 @@
 #!/usr/bin/ucode
 // SPDX-License-Identifier: GPL-3.0-or-later
 // u60-wifi-mgr: Tri-Band Wi-Fi 7 (2.4G / 5G / 6G 320MHz EHT) + Country Code + TX Power Manager
-//               for U60 Pro / MU5250 (Qualcomm FastConnect 7800 / WCN7851 Dual-MAC)
+//               for ZTE U60 Pro (Qualcomm FastConnect 7800 / WCN7851 Dual-MAC)
 
 import * as fs from 'fs';
 import * as uci from 'uci';
@@ -15,6 +15,14 @@ const QMI_DIAG   = '/proc/1/root/lib/ld-musl-aarch64.so.1 --library-path /proc/1
 
 function sh(cmd) {
 	let p = fs.popen(cmd + ' 2>/dev/null', 'r');
+	if (!p) return '';
+	let out = p.read('all') || '';
+	p.close();
+	return trim(out);
+}
+
+function sh_err(cmd) {
+	let p = fs.popen(cmd + ' 2>&1', 'r');
 	if (!p) return '';
 	let out = p.read('all') || '';
 	p.close();
@@ -230,6 +238,7 @@ const WIFI_PCI_BDF = '0000:01:00.0';
 const WIFI_PCI_DEV = `/sys/bus/pci/devices/${WIFI_PCI_BDF}`;
 const WIFI_PCI_DRV = '/sys/bus/pci/drivers/ath12k_wifi7_pci';
 const WIFI_PCIE_EP_OFF = '/sys/kernel/u60_failsafe/pcie_ep_off';
+const IDLE_WAKING_FILE = '/tmp/u60-wifi-waking';
 
 function is_wifi_pci_bound() {
 	return fs.access(`${WIFI_PCI_DRV}/${WIFI_PCI_BDF}`);
@@ -241,18 +250,24 @@ function ensure_wifi_pci_bound() {
 	let was_bound = is_wifi_pci_bound() && fs.access('/sys/class/net/wlan0');
 	if (was_bound)
 		return false;
-	if (fs.access(WIFI_PCIE_EP_OFF)) {
-		let ep_st = trim(fs.readfile(WIFI_PCIE_EP_OFF) || '0');
-		if (ep_st != '0' && index(ep_st, '0 ') != 0)
-			fs.writefile(WIFI_PCIE_EP_OFF, '0\n');
-	}
-	if (!fs.access(WIFI_PCI_DEV) && fs.access('/sys/bus/pci/rescan')) {
-		fs.writefile('/sys/bus/pci/rescan', '1\n');
-		for (let i = 0; i < 30; i++) {
-			if (fs.access(WIFI_PCI_DEV))
-				break;
-			sleep(100);
+	for (let wake_try = 0; wake_try < 2; wake_try++) {
+		if (fs.access(WIFI_PCIE_EP_OFF)) {
+			let ep_st = trim(fs.readfile(WIFI_PCIE_EP_OFF) || '0');
+			if (ep_st != '0' && index(ep_st, '0 ') != 0)
+				fs.writefile(WIFI_PCIE_EP_OFF, '0\n');
 		}
+		if (!fs.access(WIFI_PCI_DEV) && fs.access('/sys/bus/pci/rescan')) {
+			fs.writefile('/sys/bus/pci/rescan', '1\n');
+			for (let i = 0; i < 30; i++) {
+				if (fs.access(WIFI_PCI_DEV))
+					break;
+				sleep(100);
+			}
+		}
+		if (fs.access(WIFI_PCI_DEV))
+			break;
+		if (wake_try == 0)
+			sleep(300);
 	}
 	if (!fs.access(WIFI_PCI_DEV))
 		return false;
@@ -264,7 +279,7 @@ function ensure_wifi_pci_bound() {
 			return true;
 		sleep(100);
 	}
-	return is_wifi_pci_bound();
+	return is_wifi_pci_bound() && fs.access('/sys/class/net/wlan0');
 }
 
 function unbind_wifi_pci() {
@@ -1140,7 +1155,7 @@ function is_netdev_up(ifn) {
 function get_phy_scan_freqs(want_list) {
 	let phy = get_phy();
 	let info = sh(`iw phy ${phy} info`);
-	let en_map = {}, en_2g = [], en_56g = [], en_5g_fast = [];
+	let en_map = {}, en_2g = [], en_5g = [], en_6g = [], en_5g_fast = [];
 	let re_pf = /^\s*\*\s+(\d+)(\.\d+)?\s+MHz\s+\[\d+\]/;
 	for (let ln in split(info, '\n')) {
 		if (index(ln, ' MHz [') < 0 || index(ln, 'disabled') >= 0) continue;
@@ -1151,25 +1166,27 @@ function get_phy_scan_freqs(want_list) {
 		en_map[f] = true;
 		if (f < 4000) {
 			push(en_2g, f);
-		} else if (f >= 5000) {
-			// Include all enabled 5 GHz channels (Non-DFS + DFS) + 6 GHz 80MHz-spaced PSC discovery channels
-			if (f < 5925 || ((f - 5975) >= 0 && ((f - 5975) % 80) == 0))
-				push(en_56g, f);
+		} else if (f >= 5000 && f < 5925) {
+			push(en_5g, f);
 			if (f >= 5180 && f <= 5885 && index(ln, 'radar') < 0)
 				push(en_5g_fast, f);
+		} else if (f >= 5925) {
+			if ((f - 5975) >= 0 && ((f - 5975) % 80) == 0)
+				push(en_6g, f);
 		}
 	}
 	if (type(want_list) == 'array' && length(want_list) > 0) {
-		let f2 = [], f56 = [];
+		let f2 = [], f5 = [], f6 = [];
 		for (let wf in want_list) {
 			let f = int(wf);
 			if (!en_map[f]) continue;
 			if (f < 4000) { if (index(f2, f) < 0) push(f2, f); }
-			else if (f >= 5000) { if (index(f56, f) < 0) push(f56, f); }
+			else if (f < 5925) { if (index(f5, f) < 0) push(f5, f); }
+			else { if (index(f6, f) < 0) push(f6, f); }
 		}
-		return { f2, f56, f5_fast: [] };
+		return { f2, f5, f6, f5_fast: [] };
 	}
-	return { f2: en_2g, f56: en_56g, f5_fast: en_5g_fast };
+	return { f2: en_2g, f5: en_5g, f6: en_6g, f5_fast: en_5g_fast };
 }
 
 function run_wifi_scan(want_survey, freq_list, passes) {
@@ -1180,41 +1197,88 @@ function run_wifi_scan(want_survey, freq_list, passes) {
 	let n_passes = (passes && passes > 1) ? passes : 1;
 	let bands = get_phy_scan_freqs(freq_list);
 
-	// WCN7850 ath12k Single-Wiphy Dual-MAC selects ONE hardware radio (ar0=2.4G vs ar1=5G/6G)
-	// from req->channels[0]->center_freq! Never mix 2.4G and 5G/6G in a single iw scan invocation,
-	// otherwise ar0 handles 2.4G and silently drops all 5G/6G channels.
+	// Split 2.4 GHz, 5 GHz, and 6 GHz PSC into independent iw scan invocations so
+	// per-band scan limits or 6 GHz constraints never abort 5 GHz discovery.
 	let band_cmds = [];
 	if (length(bands.f2) > 0)
 		push(band_cmds, ' freq ' + join(' ', bands.f2));
-	if (length(bands.f56) > 0)
-		push(band_cmds, ' freq ' + join(' ', bands.f56));
+	if (length(bands.f5) > 0)
+		push(band_cmds, ' freq ' + join(' ', bands.f5));
+	if (length(bands.f6) > 0)
+		push(band_cmds, ' freq ' + join(' ', bands.f6));
 	if (!want_survey && length(bands.f5_fast) > 0)
 		push(band_cmds, ' freq ' + join(' ', bands.f5_fast));
 	if (length(band_cmds) == 0)
 		push(band_cmds, '');
 
-	let scan_ifn = '';
-	for (let ifn in ['wlan2', 'wlan0']) {
-		if (fs.access(`/sys/class/net/${ifn}`) && is_netdev_up(ifn)) {
-			scan_ifn = ifn;
-			break;
-		}
+	// In WISP repeater mode (wlan0 = managed STA not in br-lan), prefer scanning via
+	// wlan0 STA vdev before falling back to ap-force on the active wlan2 AP vdev.
+	let w0_sta_up = fs.access('/sys/class/net/wlan0') && is_netdev_up('wlan0') &&
+	                !fs.access('/sys/class/net/wlan0/brport');
+	let cand_order = w0_sta_up ? ['wlan0', 'wlan2'] : ['wlan2', 'wlan0'];
+	let up_ifns = [];
+	for (let ifn in cand_order) {
+		if (fs.access(`/sys/class/net/${ifn}`) && is_netdev_up(ifn))
+			push(up_ifns, ifn);
 	}
 
-	if (scan_ifn) {
+	let exec_iw_scan = function(sif, flag_str, farg) {
+		let cmd = `iw dev ${sif} scan${flag_str}${farg}`;
+		for (let retry = 0; retry < 16; retry++) {
+			let raw = sh_err(cmd);
+			if (index(raw, 'Resource busy') >= 0 || index(raw, '(-16)') >= 0) {
+				sleep(350);
+				continue;
+			}
+			if (index(raw, 'command failed:') >= 0)
+				return '';
+			return raw;
+		}
+		return '';
+	};
+
+	if (length(up_ifns) > 0) {
+		let wpa_just_scanned = false;
+		if (!want_survey && w0_sta_up && fs.access('/var/run/wpa_supplicant/wlan0')) {
+			const WPA_CLI = resolve_wpa_cli();
+			let ws = sh(`${WPA_CLI} -i wlan0 -p /var/run/wpa_supplicant status`);
+			if (index(ws, 'wpa_state=SCANNING') >= 0) {
+				for (let w = 0; w < 24; w++) {
+					sleep(250);
+					ws = sh(`${WPA_CLI} -i wlan0 -p /var/run/wpa_supplicant status`);
+					if (index(ws, 'wpa_state=SCANNING') < 0)
+						break;
+				}
+				let dump = sh('iw dev wlan0 scan dump');
+				if (length(dump) > 40) {
+					push(scan_raws, dump);
+					wpa_just_scanned = true;
+				}
+			}
+		}
 		if (want_survey) {
 			for (let ifn in ['wlan0', 'wlan2']) {
 				if (fs.access(`/sys/class/net/${ifn}`) && is_netdev_up(ifn))
 					push(pre_survey_raws, sh(`iw dev ${ifn} survey dump`));
 			}
 		}
+		let eff_band_cmds = (wpa_just_scanned && length(bands.f5_fast) > 0)
+			? [' freq ' + join(' ', bands.f5_fast)]
+			: band_cmds;
 		for (let p = 0; p < n_passes; p++) {
-			for (let farg in band_cmds) {
-				let out = sh(`iw dev ${scan_ifn} scan ap-force${farg}`);
-				if (length(out) <= 40)
-					out = sh(`iw dev ${scan_ifn} scan${farg}`);
-				if (length(out) > 40)
-					push(scan_raws, out);
+			for (let farg in eff_band_cmds) {
+				for (let sif in up_ifns) {
+					let is_sta = (sif == 'wlan0' && w0_sta_up);
+					let out = is_sta ? exec_iw_scan(sif, '', farg)
+					                 : exec_iw_scan(sif, ' ap-force', farg);
+					if (length(out) <= 40)
+						out = is_sta ? exec_iw_scan(sif, ' ap-force', farg)
+						             : exec_iw_scan(sif, '', farg);
+					if (length(out) > 40) {
+						push(scan_raws, out);
+						break;
+					}
+				}
 			}
 			if (want_survey) {
 				for (let ifn in ['wlan0', 'wlan2']) {
@@ -1222,6 +1286,11 @@ function run_wifi_scan(want_survey, freq_list, passes) {
 						push(survey_raws, sh(`iw dev ${ifn} survey dump`));
 				}
 			}
+		}
+		if (!want_survey) {
+			let cached_dump = sh(`iw dev ${up_ifns[0]} scan dump`);
+			if (length(cached_dump) > 40)
+				push(scan_raws, cached_dump);
 		}
 	}
 
@@ -2820,6 +2889,7 @@ function sync_phy_country(cc) {
 function apply_wifi() {
 	fs.writefile(APPLYING_FILE, '' + time());
 	invalidate_wifi_status_cache(true);
+	let was_waking = fs.access(IDLE_SLEEP_FILE) || fs.access(IDLE_WAKING_FILE);
 	fs.unlink(IDLE_SLEEP_FILE);
 	fs.writefile(IDLE_SINCE_FILE, '' + mono_uptime_sec());
 	let res = generate_runtime_configs();
@@ -2827,10 +2897,27 @@ function apply_wifi() {
 	let expected = (res.slot0 ? 1 : 0) + (res.slot2 ? 1 : 0);
 
 	if (expected == 0 && !res.repeater_active) {
+		fs.unlink(IDLE_WAKING_FILE);
 		sh_rc('/etc/init.d/u60-wifi stop');
 		unbind_wifi_pci();
 	} else {
 		let freshly_bound = ensure_wifi_pci_bound();
+		if (!fs.access('/sys/module/wlan') &&
+		    (!fs.access(WIFI_PCI_DEV) || !is_wifi_pci_bound() || !fs.access('/sys/class/net/wlan0'))) {
+			if (was_waking) {
+				fs.writefile(IDLE_SLEEP_FILE, '' + time());
+				fs.unlink(IDLE_SINCE_FILE);
+			}
+			fs.unlink(IDLE_WAKING_FILE);
+			fs.unlink(APPLYING_FILE);
+			invalidate_wifi_status_cache(true);
+			fs.writefile('/tmp/.u60-force-slow', '1');
+			let err_st = get_live_status({ fresh: true });
+			err_st.ok = false;
+			err_st.error = 'pcie_wake_failed';
+			return err_st;
+		}
+		fs.unlink(IDLE_WAKING_FILE);
 		let phy = get_phy();
 		if (fs.access('/sys/class/net/wlan0') && !fs.access('/sys/class/net/wlan2')) {
 			sh_rc(`iw phy ${phy} interface add wlan2 type __ap`);
@@ -3011,6 +3098,8 @@ function apply_wifi_checked() {
 }
 
 function schedule_apply_bg(check_rollback) {
+	if (fs.access(IDLE_SLEEP_FILE))
+		fs.writefile(IDLE_WAKING_FILE, '' + time());
 	fs.unlink(IDLE_SLEEP_FILE);
 	fs.writefile(IDLE_SINCE_FILE, '' + mono_uptime_sec());
 	fs.writefile(APPLYING_FILE, '' + time());
@@ -3446,6 +3535,7 @@ if (cmd == 'status') {
 		print('{"ok":true,"already_awake":true}\n');
 		exit(0);
 	}
+	fs.writefile(IDLE_WAKING_FILE, '' + time());
 	fs.unlink(IDLE_SLEEP_FILE);
 	fs.writefile(IDLE_SINCE_FILE, '' + mono_uptime_sec());
 	invalidate_wifi_status_cache(true);

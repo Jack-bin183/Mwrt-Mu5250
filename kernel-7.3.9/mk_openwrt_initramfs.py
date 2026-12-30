@@ -282,8 +282,10 @@ fi
 
 # Launch Mwrt 60 FPS DRM bootsplash inside /newroot (~2.10s) so it shares the exact
 # /tmp, /dev, /proc, /sys mounts with Stage-1 and OpenWrt across switch_root — zero black-screen gap!
+_s0_pon_ev="$(tr -d ' \t\r\n' < /newroot/sys/class/power/zte_power/event_power_on_event 2>/dev/null || echo 1)"
 if ! grep -qiE '(^|[[:space:]])(androidboot\.mode|zte\.bootmode)=charger([[:space:]]|$)' /proc/cmdline 2>/dev/null && \
    [ ! -f /stage/data/openwrt-custom/state/poweroff_charger_once ] && \
+   [ "$_s0_pon_ev" != "2" ] && \
    [ -x /newroot/usr/sbin/u60-bootsplash ]; then
     echo "0|初始化系统环境" > /newroot/tmp/.u60-boot-stage 2>/dev/null || true
     /bin/chroot /newroot /usr/sbin/u60-bootsplash >/dev/null 2>&1 </dev/null &
@@ -608,12 +610,19 @@ if [ "$_is_offmode_charger" = "1" ]; then
     # Bring up ADSP pmic_glink (dual SMB1394 fast charging + fuel gauge) with cellular RF silenced
     start_mpss_subsys
     _rf_lpm_done=0
+    _wdt_tick=0
     while [ -f /tmp/.u60-offmode-charger ]; do
         [ -f /tmp/.u60-charger-poweron ] && break
         if [ -f /tmp/.u60-charger-poweroff ]; then
             sync
             poweroff -f 2>/dev/null || reboot -f
             exit 0
+        fi
+        # Refresh rolling Gunyah EL2 failsafe WDT lease every 15s so long off-mode
+        # charging never hits the 150s timeout and unexpectedly reboots into Mwrt.
+        _wdt_tick=$((_wdt_tick + 1))
+        if [ $((_wdt_tick % 15)) -eq 0 ] && [ -w /sys/kernel/u60_failsafe/confirm ]; then
+            echo 180 > /sys/kernel/u60_failsafe/confirm 2>/dev/null || true
         fi
         if [ "$_rf_lpm_done" = "0" ] && [ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null || true)" = "running" ]; then
             run_host_qmicli -d qrtr://3 --dms-set-operating-mode=low-power

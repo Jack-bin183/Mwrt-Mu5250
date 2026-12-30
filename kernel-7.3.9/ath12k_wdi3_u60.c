@@ -64,6 +64,8 @@ struct ath12k_u60_wdi3 {
 	bool gsi_db_mapped;
 	bool pipes_activated;
 	bool hif_suspended;
+	bool dbs_hw_mode_set;
+	struct completion hw_mode_done;
 
 	u32 active_ap_vdev_mask;
 	u32 offload_sent_vdev_mask;
@@ -268,6 +270,7 @@ int ath12k_u60_wdi3_srng_setup(struct ath12k_base *ab)
 
 	wdi3->ab = ab;
 	wdi3->ipa_bank_id = dp->num_bank_profiles - 1;
+	init_completion(&wdi3->hw_mode_done);
 	dp->u60_wdi3 = wdi3;
 
 	/* 1. Allocate dedicated WDI3 SRNG rings: TCL5, WBM2SW6, SW2RXDMA_BUF2 */
@@ -1270,5 +1273,255 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 		}
 		if (!evicted)
 			ipa_u60_wdi3_sync_peer(0, 0, 0, sta->addr, false);
+	}
+}
+
+#define U60_WMI_WD_WINDOW_JIFFIES	(60 * HZ)
+#define U60_WMI_WD_COOLDOWN_JIFFIES	(60 * HZ)
+#define U60_WMI_WD_THRESHOLD		3U
+
+struct u60_wmi_wd_slot {
+	struct ath12k_base *ab;
+	unsigned long win_start;
+	unsigned long cooldown_until;
+	u32 count;
+};
+
+static DEFINE_SPINLOCK(u60_wmi_wd_lock);
+static struct u60_wmi_wd_slot u60_wmi_wd_slots[4];
+
+void ath12k_u60_wmi_timeout_watchdog(struct ath12k_base *ab, u32 cmd_id)
+{
+	struct u60_wmi_wd_slot *slot = NULL;
+	bool trigger = false;
+	u32 hits = 0;
+	int i;
+
+	if (!ab || !ab->workqueue_aux)
+		return;
+	if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ||
+	    !test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags))
+		return;
+
+	spin_lock_bh(&u60_wmi_wd_lock);
+	for (i = 0; i < ARRAY_SIZE(u60_wmi_wd_slots); i++) {
+		if (u60_wmi_wd_slots[i].ab == ab) {
+			slot = &u60_wmi_wd_slots[i];
+			break;
+		}
+		if (!slot && !u60_wmi_wd_slots[i].ab)
+			slot = &u60_wmi_wd_slots[i];
+	}
+	if (!slot) {
+		slot = &u60_wmi_wd_slots[0];
+		memset(slot, 0, sizeof(*slot));
+	}
+	slot->ab = ab;
+
+	if (test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags) ||
+	    test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags)) {
+		slot->count = 0;
+		spin_unlock_bh(&u60_wmi_wd_lock);
+		return;
+	}
+
+	if (slot->cooldown_until && time_before(jiffies, slot->cooldown_until)) {
+		spin_unlock_bh(&u60_wmi_wd_lock);
+		return;
+	}
+
+	if (!slot->count ||
+	    time_after(jiffies, slot->win_start + U60_WMI_WD_WINDOW_JIFFIES)) {
+		slot->win_start = jiffies;
+		slot->count = 1;
+	} else {
+		slot->count++;
+	}
+
+	if (slot->count >= U60_WMI_WD_THRESHOLD) {
+		hits = slot->count;
+		slot->count = 0;
+		slot->cooldown_until = (jiffies + U60_WMI_WD_COOLDOWN_JIFFIES) ?: 1UL;
+		trigger = true;
+	}
+	spin_unlock_bh(&u60_wmi_wd_lock);
+
+	if (trigger && !test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags)) {
+		ath12k_warn(ab,
+			    "u60_fw_wd: %u WMI timeouts within 60s (last cmd 0x%x), firmware wedged - scheduling recovery\n",
+			    hits, cmd_id);
+		set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+		set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
+		queue_work(ab->workqueue_aux, &ab->reset_work);
+	}
+}
+
+void ath12k_u60_wmi_on_hw_mode_event(struct ath12k_base *ab, u32 event_id,
+				     struct sk_buff *skb)
+{
+	struct ath12k_dp *dp = ab ? ath12k_ab_to_dp(ab) : NULL;
+	struct ath12k_u60_wdi3 *wdi3 = dp ? dp->u60_wdi3 : NULL;
+
+	if (event_id == WMI_PDEV_SET_HW_MODE_RESP_EVENTID) {
+		u32 status = (skb && skb->len >= 8) ?
+			     le32_to_cpup((const __le32 *)(skb->data + 4)) : 0;
+
+		ath12k_dbg(ab, ATH12K_DBG_WMI,
+			   "u60_wmi: pdev_set_hw_mode_resp status=%u\n", status);
+		if (wdi3)
+			complete(&wdi3->hw_mode_done);
+	}
+}
+
+static int ath12k_u60_wmi_set_hw_mode(struct ath12k_base *ab, u32 hw_mode_index)
+{
+	struct ath12k_dp *dp = ab ? ath12k_ab_to_dp(ab) : NULL;
+	struct ath12k_u60_wdi3 *wdi3 = dp ? dp->u60_wdi3 : NULL;
+	struct ath12k_wmi_pdev_set_hw_mode_cmd *cmd;
+	struct sk_buff *skb;
+	int ret;
+
+	if (!ath12k_u60_is_wcn7850_pci(ab) || !wdi3 ||
+	    test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
+		return -EINVAL;
+
+	reinit_completion(&wdi3->hw_mode_done);
+	skb = ath12k_wmi_alloc_skb(&ab->wmi_ab, sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	cmd = (struct ath12k_wmi_pdev_set_hw_mode_cmd *)skb->data;
+	cmd->tlv_header = ath12k_wmi_tlv_hdr(WMI_TAG_PDEV_SET_HW_MODE_CMD,
+					     sizeof(*cmd) - TLV_HDR_SIZE);
+	cmd->pdev_id = cpu_to_le32(0); /* WMI_PDEV_ID_SOC */
+	cmd->hw_mode_index = cpu_to_le32(hw_mode_index);
+	cmd->num_band_to_mac = cpu_to_le32(0);
+
+	ret = ath12k_wmi_cmd_send(&ab->wmi_ab.wmi[0], skb,
+				  WMI_PDEV_SET_HW_MODE_CMDID);
+	if (ret) {
+		ath12k_warn(ab, "u60_wmi: failed to send WMI_PDEV_SET_HW_MODE(%u): %d\n",
+			    hw_mode_index, ret);
+		dev_kfree_skb(skb);
+		return ret;
+	}
+
+	if (!wait_for_completion_timeout(&wdi3->hw_mode_done,
+					 msecs_to_jiffies(300)))
+		ath12k_warn(ab, "u60_wmi: timed out waiting for WMI_PDEV_SET_HW_MODE(%u) resp\n",
+			    hw_mode_index);
+
+	return 0;
+}
+
+void ath12k_u60_ensure_dbs_for_cross_band_scan(struct ath12k *ar,
+					       int n_channels,
+					       struct ieee80211_channel **chan_list)
+{
+	struct ath12k_base *ab;
+	struct ath12k_u60_wdi3 *wdi3;
+	struct ath12k_link_vif *iter;
+	bool want_high = false;
+	bool has_2g_started = false;
+	bool has_high_started = false;
+	int i;
+
+	if (!ar || !ar->ab || !ath12k_u60_is_wcn7850_pci(ar->ab) ||
+	    n_channels <= 0 || !chan_list)
+		return;
+
+	ab = ar->ab;
+	wdi3 = ath12k_ab_to_dp(ab)->u60_wdi3;
+	if (!wdi3 || wdi3->dbs_hw_mode_set)
+		return;
+
+	for (i = 0; i < n_channels; i++) {
+		if (chan_list[i] && chan_list[i]->center_freq >= 5150) {
+			want_high = true;
+			break;
+		}
+	}
+	if (!want_high)
+		return;
+
+	rcu_read_lock();
+	spin_lock_bh(&ar->data_lock);
+	list_for_each_entry(iter, &ar->arvifs, list) {
+		struct ieee80211_vif *vif;
+		struct ieee80211_bss_conf *bss_conf = NULL;
+		const struct ieee80211_channel *chan = NULL;
+
+		if (!iter->is_created || !iter->is_started || !iter->ahvif)
+			continue;
+		vif = ath12k_ahvif_to_vif(iter->ahvif);
+		if (iter->link_id < ARRAY_SIZE(vif->link_conf))
+			bss_conf = rcu_dereference(vif->link_conf[iter->link_id]);
+		if (!bss_conf)
+			bss_conf = &vif->bss_conf;
+		if (bss_conf)
+			chan = bss_conf->chanreq.oper.chan;
+		if (!chan)
+			continue;
+		if (chan->band == NL80211_BAND_2GHZ)
+			has_2g_started = true;
+		else if (chan->band == NL80211_BAND_5GHZ ||
+			 chan->band == NL80211_BAND_6GHZ)
+			has_high_started = true;
+	}
+	spin_unlock_bh(&ar->data_lock);
+	rcu_read_unlock();
+
+	if (has_2g_started && !has_high_started) {
+		u32 mode = ab->wmi_ab.preferred_hw_mode;
+
+		if (mode == WMI_HOST_HW_MODE_SINGLE ||
+		    mode >= WMI_HOST_HW_MODE_MAX)
+			mode = WMI_HOST_HW_MODE_DBS;
+
+		if (!ath12k_u60_wmi_set_hw_mode(ab, mode)) {
+			wdi3->dbs_hw_mode_set = true;
+			ath12k_info(ab,
+				    "u60_wmi: enabled DBS HW mode (%u) for 5G/6G scan while 2.4G vdev active\n",
+				    mode);
+		}
+	}
+}
+
+void ath12k_u60_prepare_single_mac_320mhz(struct ath12k_link_vif *arvif,
+					  const struct cfg80211_chan_def *chandef)
+{
+	struct ath12k *ar;
+	struct ath12k_base *ab;
+	struct ath12k_u60_wdi3 *wdi3;
+	struct ath12k_link_vif *iter;
+	bool other_started = false;
+
+	if (!arvif || !arvif->ar || !chandef ||
+	    chandef->width != NL80211_CHAN_WIDTH_320)
+		return;
+
+	ar = arvif->ar;
+	ab = ar->ab;
+	if (!ath12k_u60_is_wcn7850_pci(ab))
+		return;
+
+	wdi3 = ath12k_ab_to_dp(ab)->u60_wdi3;
+	if (!wdi3 || !wdi3->dbs_hw_mode_set)
+		return;
+
+	spin_lock_bh(&ar->data_lock);
+	list_for_each_entry(iter, &ar->arvifs, list) {
+		if (iter != arvif && iter->is_created && iter->is_started) {
+			other_started = true;
+			break;
+		}
+	}
+	spin_unlock_bh(&ar->data_lock);
+
+	if (!other_started &&
+	    !ath12k_u60_wmi_set_hw_mode(ab, WMI_HOST_HW_MODE_SINGLE)) {
+		wdi3->dbs_hw_mode_set = false;
+		ath12k_info(ab, "u60_wmi: restored SINGLE HW mode for 6G 320MHz\n");
 	}
 }

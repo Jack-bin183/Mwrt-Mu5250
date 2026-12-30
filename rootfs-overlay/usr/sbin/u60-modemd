@@ -2278,6 +2278,7 @@ let g_usb_probe_pending = false;
 let g_usb_probe_sent_s = 0;
 let g_usb_idle_probe_fails = 0;
 let g_wifi_down_since = 0;
+let g_last_idle_wake_u = 0;
 
 function pulse_usb_udc_async(uif) {
 	system(`flock -n /dev/.u60-usb-bind.flock /bin/sh -c 'read -r _p _ </proc/self/stat 2>/dev/null || _p=$$; echo "$_p" > /dev/.u60-usb-bind.lock; echo "$_p" > /tmp/usb_bind_in_progress; trap "rm -f /dev/.u60-usb-bind.lock /tmp/usb_bind_in_progress" EXIT INT TERM; [ -f /sys/bus/platform/devices/a600000.dwc3/power/control ] && echo on > /sys/bus/platform/devices/a600000.dwc3/power/control 2>/dev/null; ip link set dev ${uif} down nomaster 2>/dev/null; sleep 1; echo "" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null; echo super-speed-plus > /sys/kernel/config/usb_gadget/g1/max_speed 2>/dev/null; echo 0x0210 > /sys/kernel/config/usb_gadget/g1/bcdUSB 2>/dev/null; sleep 2; udc="$(ls -1 /sys/class/udc 2>/dev/null | head -n 1)"; [ -n "$udc" ] && echo "$udc" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null; sleep 1; act="$(cat /sys/kernel/config/usb_gadget/g1/configs/c.1/f1/ifname 2>/dev/null)"; [ -n "$act" ] || act="${uif}"; ip link set dev "$act" master br-lan txqueuelen 2000 up 2>/dev/null' </dev/null >/dev/null 2>&1 &`);
@@ -3679,11 +3680,14 @@ function build_full_state(ui_active) {
 		if (wifi_idle_sleeping) {
 			g_wifi_down_since = 0;
 			fs.unlink('/tmp/u60-wifi-idle-since');
-			if ((scr_is_on || has_usb_any) && !fs.access('/tmp/u60-wifi-applying')) {
+			if ((scr_is_on || has_usb_any) && !fs.access('/tmp/u60-wifi-applying') &&
+			    (g_last_idle_wake_u <= 0 || uptime < g_last_idle_wake_u || (uptime - g_last_idle_wake_u) >= 5)) {
+				g_last_idle_wake_u = uptime;
 				system('/usr/sbin/u60-wifi-mgr idle-wake --bg >/dev/null 2>&1 &');
 				force_wifi_refresh = true;
 			}
 		} else {
+			g_last_idle_wake_u = 0;
 			if (want_ap_en && !any_hapd_init && (!ap_up || !any_ap_carrier) && !fs.access('/tmp/u60-wifi-applying')) {
 				if (g_wifi_down_since <= 0 || g_wifi_down_since > uptime) {
 					g_wifi_down_since = uptime;
@@ -3878,17 +3882,29 @@ function build_full_state(ui_active) {
 				}
 				let trans_busy = fs.access('/tmp/u60-wifi-applying');
 				if (wifi_ready_sleep && !trans_busy) {
+					let scr_deep_ok = true;
 					if (!fs.access('/tmp/u60-screen.deep') && length(sh('pidof u60-screen-ui')) > 0) {
 						system('killall -USR2 u60-screen-ui >/dev/null 2>&1');
-						sleep(200);
+						scr_deep_ok = false;
+						for (let sw = 0; sw < 15; sw++) {
+							sleep(100);
+							if (fs.access('/tmp/u60-screen.deep') || length(sh('pidof u60-screen-ui')) == 0) {
+								scr_deep_ok = true;
+								break;
+							}
+						}
 					}
-					if (g_autosleep_mode != 's2idle') {
-						g_autosleep_mode = 's2idle';
-						if (fs.access('/sys/power/mem_sleep')) fs.writefile('/sys/power/mem_sleep', 's2idle\n');
-						if (fs.access('/sys/power/autosleep')) fs.writefile('/sys/power/autosleep', 'off\n');
-						if (fs.access('/sys/power/wake_unlock')) fs.writefile('/sys/power/wake_unlock', 'u60_keep_awake\n');
+					if (scr_deep_ok) {
+						if (g_autosleep_mode != 's2idle') {
+							g_autosleep_mode = 's2idle';
+							if (fs.access('/sys/power/mem_sleep')) fs.writefile('/sys/power/mem_sleep', 's2idle\n');
+							if (fs.access('/sys/power/autosleep')) fs.writefile('/sys/power/autosleep', 'off\n');
+							if (fs.access('/sys/power/wake_unlock')) fs.writefile('/sys/power/wake_unlock', 'u60_keep_awake\n');
+						}
+						g_want_s2idle_now = true;
+					} else {
+						g_want_s2idle_now = false;
 					}
-					g_want_s2idle_now = true;
 				} else {
 					g_want_s2idle_now = false;
 				}
@@ -4399,6 +4415,8 @@ while (true) {
 				// clear any stale RTC wakealarm so we never self-wake every 30 minutes.
 				if (fs.access('/sys/class/rtc/rtc0/wakealarm'))
 					fs.writefile('/sys/class/rtc/rtc0/wakealarm', '0\n');
+				if (!fs.access('/tmp/u60-screen.deep') && length(sh('pidof u60-screen-ui')) > 0)
+					break;
 				let pre_up_s = int(split(read_first('/proc/uptime', '0'), /\s+/)[0] || 0);
 				let pre_rtc_s = read_rtc_s();
 				let sf = fs.open('/sys/power/state', 'w');
