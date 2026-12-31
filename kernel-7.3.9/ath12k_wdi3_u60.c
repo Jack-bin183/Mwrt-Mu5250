@@ -820,6 +820,36 @@ void ath12k_u60_wdi3_pre_suspend(struct ath12k_base *ab)
 	WRITE_ONCE(wdi3->hif_suspended, true);
 }
 
+void ath12k_u60_wdi3_pre_reset(struct ath12k_base *ab)
+{
+	struct ath12k_dp *dp;
+	struct ath12k_u60_wdi3 *wdi3;
+
+	if (!ab)
+		return;
+	dp = ath12k_ab_to_dp(ab);
+	if (dp && READ_ONCE(dp->u60_rx_works_ready))
+		cancel_delayed_work_sync(&dp->u60_rx_refill_work);
+	wdi3 = dp ? dp->u60_wdi3 : NULL;
+	if (!wdi3)
+		return;
+
+	/*
+	 * Stop & unmap IPA GSI ch 0 & ch 3 BEFORE ath12k_hif_power_down() cuts
+	 * WCN7850 PCIe BAR0 power (preventing GSI doorbell writes to dead BAR0
+	 * MMIO -> ARM64 SError), while skipping any REO BAR0 writes onto a
+	 * crashed/resetting WCN7850 target.
+	 */
+	WRITE_ONCE(wdi3->hif_suspended, true);
+	WRITE_ONCE(wdi3->pipes_activated, false);
+	wdi3->active_ap_vdev_mask = 0;
+	wdi3->offload_sent_vdev_mask = 0;
+	memset(wdi3->ap_ar, 0, sizeof(wdi3->ap_ar));
+	wdi3->dbs_hw_mode_set = false;
+	ipa_u60_wdi3_unregister_wlan(ab);
+}
+EXPORT_SYMBOL(ath12k_u60_wdi3_pre_reset);
+
 int ath12k_u60_wdi3_htt_setup(struct ath12k_base *ab)
 {
 	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);

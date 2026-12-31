@@ -3139,7 +3139,15 @@
  enum ipa_mem_id {
 --- a/drivers/net/ipa/ipa_modem.c
 +++ b/drivers/net/ipa/ipa_modem.c
-@@ -41,9 +41,11 @@
+@@ -13,6 +13,7 @@
+ #include <linux/skbuff.h>
+ #include <net/pkt_sched.h>
+ 
++#include <linux/ipa_wdi3_u60.h> /* U60_IPA_MODEM_WDI3_INC */
+ #include <linux/remoteproc/qcom_rproc.h>
+ 
+ #include "ipa.h"
+@@ -41,9 +42,11 @@
   * @rx:		Receive endpoint pointer
   * @work:	Work structure used to wake the modem netdev TX queue
   */
@@ -3151,7 +3159,7 @@
  	struct ipa_endpoint *rx;
  	struct work_struct work;
  };
-@@ -65,16 +67,25 @@
+@@ -65,16 +68,25 @@
  	if (ret)
  		goto err_power_put;
  
@@ -3179,7 +3187,7 @@
  err_disable_tx:
  	ipa_endpoint_disable_one(priv->tx);
  err_power_put:
-@@ -96,9 +107,11 @@
+@@ -96,9 +108,11 @@
  	if (ret < 0)
  		goto out_power_put;
  
@@ -3192,7 +3200,7 @@
  	ipa_endpoint_disable_one(priv->tx);
  out_power_put:
  	(void)pm_runtime_put_autosuspend(dev);
-@@ -122,8 +135,10 @@
+@@ -122,8 +136,10 @@
  {
  	struct net_device_stats *stats = &netdev->stats;
  	struct ipa_priv *priv = netdev_priv(netdev);
@@ -3203,7 +3211,7 @@
  	u32 skb_len = skb->len;
  	struct device *dev;
  	int ret;
-@@ -131,35 +146,24 @@
+@@ -131,35 +147,24 @@
  	if (!skb_len)
  		goto err_drop_skb;
  
@@ -3248,7 +3256,7 @@
  			pm_runtime_put_noidle(dev);
  			goto err_drop_skb;
  		}
-@@ -169,7 +173,7 @@
+@@ -169,7 +174,7 @@
  		return NETDEV_TX_BUSY;
  	}
  
@@ -3257,7 +3265,7 @@
  
  	ret = ipa_endpoint_skb_tx(endpoint, skb);
  
-@@ -209,10 +213,20 @@
+@@ -209,10 +214,20 @@
  	}
  }
  
@@ -3281,7 +3289,7 @@
  };
  
  /** ipa_modem_netdev_setup() - netdev setup function for the modem */
-@@ -225,8 +239,8 @@
+@@ -225,8 +240,8 @@
  	netdev->hard_header_len = 0;
  	netdev->min_header_len = ETH_HLEN;
  	netdev->min_mtu = ETH_MIN_MTU;
@@ -3292,7 +3300,7 @@
  	netdev->addr_len = 0;
  	netdev->tx_queue_len = DEFAULT_TX_QUEUE_LEN;
  	netdev->flags &= ~(IFF_BROADCAST | IFF_MULTICAST);
-@@ -237,7 +251,8 @@
+@@ -237,7 +252,8 @@
  	netdev->needed_headroom = sizeof(struct rmnet_map_header);
  	netdev->needed_tailroom = IPA_NETDEV_TAILROOM;
  	netdev->watchdog_timeo = IPA_NETDEV_TIMEOUT * HZ;
@@ -3302,7 +3310,7 @@
  }
  
  /** ipa_modem_suspend() - suspend callback
-@@ -245,6 +260,7 @@
+@@ -245,6 +261,7 @@
   *
   * Suspend the modem's endpoints.
   */
@@ -3310,7 +3318,7 @@
  void ipa_modem_suspend(struct net_device *netdev)
  {
  	struct ipa_priv *priv;
-@@ -254,23 +270,11 @@
+@@ -254,23 +271,11 @@
  
  	priv = netdev_priv(netdev);
  	ipa_endpoint_suspend_one(priv->rx);
@@ -3336,7 +3344,7 @@
  static void ipa_modem_wake_queue_work(struct work_struct *work)
  {
  	struct ipa_priv *priv = container_of(work, struct ipa_priv, work);
-@@ -279,11 +283,7 @@
+@@ -279,11 +284,7 @@
  
  	ret = pm_runtime_get_sync(dev);
  
@@ -3349,7 +3357,7 @@
  
  	if (ret < 0)
  		pm_runtime_put_noidle(dev);
-@@ -291,11 +291,6 @@
+@@ -291,11 +292,6 @@
  		(void)pm_runtime_put_autosuspend(dev);
  }
  
@@ -3361,7 +3369,7 @@
  void ipa_modem_resume(struct net_device *netdev)
  {
  	struct ipa_priv *priv;
-@@ -305,6 +300,8 @@
+@@ -305,6 +301,8 @@
  
  	priv = netdev_priv(netdev);
  	ipa_endpoint_resume_one(priv->tx);
@@ -3370,7 +3378,7 @@
  	ipa_endpoint_resume_one(priv->rx);
  
  	/* Arrange for the TX queue to be restarted */
-@@ -316,6 +313,7 @@
+@@ -316,6 +314,7 @@
  	enum ipa_modem_state state;
  	struct net_device *netdev;
  	struct ipa_priv *priv;
@@ -3378,7 +3386,7 @@
  	int ret;
  
  	/* Only attempt to start the modem if it's stopped */
-@@ -326,8 +324,10 @@
+@@ -326,8 +325,10 @@
  	if (state != IPA_MODEM_STATE_STOPPED)
  		return 0;
  
@@ -3391,7 +3399,7 @@
  	if (!netdev) {
  		ret = -ENOMEM;
  		goto out_set_state;
-@@ -337,10 +337,13 @@
+@@ -337,10 +338,13 @@
  	priv = netdev_priv(netdev);
  	priv->ipa = ipa;
  	priv->tx = ipa->name_map[IPA_ENDPOINT_AP_MODEM_TX];
@@ -3405,7 +3413,7 @@
  	priv->rx->netdev = netdev;
  
  	ipa->modem_netdev = netdev;
-@@ -349,6 +352,8 @@
+@@ -349,6 +353,8 @@
  	if (ret) {
  		ipa->modem_netdev = NULL;
  		priv->rx->netdev = NULL;
@@ -3414,7 +3422,7 @@
  		priv->tx->netdev = NULL;
  
  		free_netdev(netdev);
-@@ -391,8 +396,11 @@
+@@ -391,8 +397,11 @@
  			(void)ipa_stop(netdev);
  		unregister_netdev(netdev);
  
@@ -3426,6 +3434,16 @@
  		priv->tx->netdev = NULL;
  
  		free_netdev(netdev);
+@@ -419,6 +428,9 @@
+ 		goto out_power_put;
+ 	}
+ 
++	/* U60_IPA_MODEM_CRASHED_WDI3_QUIESCE */
++	ipa_u60_wdi3_on_modem_crashed(ipa);
++
+ 	ipa_endpoint_modem_pause_all(ipa, true);
+ 
+ 	ipa_endpoint_modem_hol_block_clear_all(ipa);
 --- a/drivers/net/ipa/ipa_power.c
 +++ b/drivers/net/ipa/ipa_power.c
 @@ -126,7 +126,9 @@
@@ -4981,6 +4999,16 @@
  
  	idr_init(&ar->txmgmt_idr);
  }
+@@ -1717,6 +1750,9 @@
+ 
+ 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "waiting recovery start...\n");
+ 
++	/* U60_CORE_RESET_WDI3_QUIESCE */
++	ath12k_u60_wdi3_pre_reset(ab);
++
+ 	ath12k_hif_irq_disable(ab);
+ 	ath12k_hif_ce_irq_disable(ab);
+ 
 --- a/drivers/net/wireless/ath/ath12k/core.h
 +++ b/drivers/net/wireless/ath/ath12k/core.h
 @@ -121,6 +121,8 @@
@@ -5357,7 +5385,7 @@
  void ath12k_dp_partner_cc_init(struct ath12k_base *ab);
  int ath12k_dp_pdev_alloc(struct ath12k_base *ab);
  void ath12k_dp_pdev_pre_alloc(struct ath12k *ar);
-@@ -749,4 +784,33 @@
+@@ -749,4 +784,34 @@
  struct ath12k_tx_desc_info *ath12k_dp_get_tx_desc(struct ath12k_dp *dp,
  						  u32 desc_id);
  void ath12k_dp_reoq_lut_addr_reset(struct ath12k_dp *dp);
@@ -5373,6 +5401,7 @@
 +void ath12k_u60_wdi3_unmap_reo3(struct ath12k_base *ab);
 +int ath12k_u60_wdi3_htt_setup(struct ath12k_base *ab);
 +void ath12k_u60_wdi3_pre_suspend(struct ath12k_base *ab);
++void ath12k_u60_wdi3_pre_reset(struct ath12k_base *ab);
 +u32 ath12k_u60_wdi3_rx_buf2_sample(struct ath12k_dp *dp, bool *active_valid);
 +u32 ath12k_u60_wdi3_rx_buf2_queued(struct ath12k_dp *dp);
 +void ath12k_u60_wdi3_on_vdev_start(struct ath12k_link_vif *arvif, bool restart);
