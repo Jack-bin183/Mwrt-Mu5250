@@ -670,6 +670,19 @@ u32 ath12k_u60_wdi3_rx_buf2_queued(struct ath12k_dp *dp)
 }
 EXPORT_SYMBOL(ath12k_u60_wdi3_rx_buf2_queued);
 
+bool ath12k_u60_wdi3_should_watch_rx_rings(struct ath12k_dp *dp)
+{
+	struct ath12k_u60_wdi3 *wdi3 = dp ? dp->u60_wdi3 : NULL;
+
+	if (!wdi3 || !wdi3->rx_refill_ring.vaddr_unaligned)
+		return false;
+	return READ_ONCE(wdi3->pipes_activated) &&
+	       !READ_ONCE(wdi3->hif_suspended) &&
+	       READ_ONCE(wdi3->active_ap_vdev_mask) != 0 &&
+	       ipa_u60_wdi3_pipes_active();
+}
+EXPORT_SYMBOL(ath12k_u60_wdi3_should_watch_rx_rings);
+
 static void ath12k_u60_wdi3_dump_wlan_rings(void *priv, struct seq_file *m)
 {
 	struct ath12k_base *ab = priv;
@@ -790,10 +803,29 @@ static void ath12k_u60_wdi3_dump_wlan_rings(void *priv, struct seq_file *m)
 static void ath12k_u60_wdi3_on_rx_peer_pkt(void *priv, u8 vdev_id, u16 peer_id)
 {
 	struct ath12k_base *ab = priv;
+	struct ath12k_dp *dp;
+	struct ath12k_u60_wdi3 *wdi3;
 
 	if (unlikely(!ab))
 		return;
 	ath12k_mac_u60_notify_wdi3_rx_peer(ab, vdev_id, peer_id);
+
+	dp = ath12k_ab_to_dp(ab);
+	wdi3 = dp ? dp->u60_wdi3 : NULL;
+	if (wdi3 && READ_ONCE(dp->u60_rx_works_ready) &&
+	    !READ_ONCE(wdi3->hif_suspended) &&
+	    !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
+		struct hal_srng *b0 =
+			&ab->hal.srng_list[dp->rx_refill_buf_ring.refill_buf_ring.ring_id];
+		struct hal_srng *b2 =
+			&ab->hal.srng_list[wdi3->rx_refill_ring.ring_id];
+		u32 q0 = ath12k_u60_srng_src_queued(b0);
+		u32 q2 = ath12k_u60_srng_src_queued(b2);
+
+		if ((q0 < 512 || (q0 + q2) < 1024) &&
+		    !delayed_work_pending(&dp->u60_rx_refill_work))
+			mod_delayed_work(system_wq, &dp->u60_rx_refill_work, 0);
+	}
 }
 
 void ath12k_u60_wdi3_pre_suspend(struct ath12k_base *ab)
