@@ -6163,7 +6163,7 @@
  	for (i = 0; i < DP_REO_DST_RING_MAX; i++)
  		ath12k_dp_srng_cleanup(ab, &dp->reo_dst_ring[i]);
  }
-@@ -359,11 +755,22 @@
+@@ -359,11 +755,23 @@
  			       bool active)
  {
  	rx_tid_rxq->tid = rx_tid->tid;
@@ -6174,8 +6174,9 @@
  EXPORT_SYMBOL(ath12k_dp_init_rx_tid_rxq);
  
 +/* U60_DP_RX_REO_SMMU_QUARANTINE */
-+#define U60_REO_QUAR_HOLD_MS		15000
-+#define U60_REO_QUAR_MAX_ENTRIES	256
++/* U60_REO_QUAR_4096_30S_CAP */
++#define U60_REO_QUAR_HOLD_MS		30000
++#define U60_REO_QUAR_MAX_ENTRIES	4096
 +
 +struct ath12k_u60_reo_quar_elem {
 +	struct list_head list;
@@ -6186,7 +6187,7 @@
  static void ath12k_dp_rx_tid_cleanup(struct ath12k_base *ab,
  				     struct ath12k_reoq_buf *tid_qbuf)
  {
-@@ -375,6 +782,246 @@
+@@ -375,6 +783,254 @@
  	}
  }
  
@@ -6215,23 +6216,31 @@
 +	if (!dp || !dp->u60_reo_quar_list.next)
 +		return;
 +
++	/* U60_REO_QUAR_NO_PREMATURE_INFLIGHT_UNMAP */
 +	spin_lock_bh(&dp->u60_reo_quar_lock);
-+	hold_active = atomic_read(&dp->u60_peer_del_inflight) > 0 ||
-+		      (dp->u60_reo_hold_until &&
-+		       time_before(jiffies, dp->u60_reo_hold_until));
++	{
++		bool del_inflight = atomic_read(&dp->u60_peer_del_inflight) > 0;
 +
-+	list_for_each_entry_safe(q, tmp, &dp->u60_reo_quar_list, list) {
-+		if (!force && (hold_active || time_before(jiffies, q->free_after))) {
-+			if (dp->u60_reo_quar_cnt <= U60_REO_QUAR_MAX_ENTRIES)
-+				continue;
-+			/* Preserve the existing hard cap, but count premature evictions. */
-+			dp->u60_reo_early++;
-+			if (hold_active)
-+				dp->u60_reo_early_held++;
++		hold_active = del_inflight ||
++			      (dp->u60_reo_hold_until &&
++			       time_before(jiffies, dp->u60_reo_hold_until));
++
++		list_for_each_entry_safe(q, tmp, &dp->u60_reo_quar_list, list) {
++			if (!force) {
++				if (del_inflight || time_before(jiffies, q->free_after))
++					continue;
++				if (hold_active &&
++				    dp->u60_reo_quar_cnt <= U60_REO_QUAR_MAX_ENTRIES)
++					continue;
++				if (hold_active) {
++					dp->u60_reo_early++;
++					dp->u60_reo_early_held++;
++				}
++			}
++			list_move_tail(&q->list, &to_free);
++			if (dp->u60_reo_quar_cnt)
++				dp->u60_reo_quar_cnt--;
 +		}
-+		list_move_tail(&q->list, &to_free);
-+		if (dp->u60_reo_quar_cnt)
-+			dp->u60_reo_quar_cnt--;
 +	}
 +	/* Do not require a new teardown to release expired descriptors.
 +	 * queue_delayed_work leaves an earlier pending wakeup intact.
@@ -6433,7 +6442,7 @@
  void ath12k_dp_rx_reo_cmd_list_cleanup(struct ath12k_base *ab)
  {
  	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
-@@ -405,6 +1052,9 @@
+@@ -405,6 +1061,9 @@
  		kfree(cmd);
  	}
  	spin_unlock_bh(&dp->reo_cmd_lock);
@@ -6443,7 +6452,7 @@
  }
  
  void ath12k_dp_reo_cmd_free(struct ath12k_dp *dp, void *ctx,
-@@ -412,11 +1062,41 @@
+@@ -412,11 +1071,41 @@
  {
  	struct ath12k_dp_rx_tid_rxq *rx_tid = ctx;
  
@@ -6459,8 +6468,7 @@
 +
 +	if (status != HAL_REO_CMD_SUCCESS) {
 +		struct ath12k_dp_rx_reo_cache_flush_elem *elem;
- 
--	ath12k_dp_rx_tid_cleanup(dp->ab, &rx_tid->qbuf);
++
 +		ath12k_warn(dp->ab,
 +			    "failed to flush rx tid hw desc, tid %d status %d (retry %u/%u)\n",
 +			    rx_tid->tid, status, rx_tid->u60_flush_retries,
@@ -6484,12 +6492,13 @@
 +		ath12k_u60_reo_pin_unflushed(dp->ab, &rx_tid->qbuf);
 +		return;
 +	}
-+
+ 
+-	ath12k_dp_rx_tid_cleanup(dp->ab, &rx_tid->qbuf);
 +	ath12k_u60_reo_tid_defer_cleanup(dp->ab, &rx_tid->qbuf);
  }
  EXPORT_SYMBOL(ath12k_dp_reo_cmd_free);
  
-@@ -455,15 +1135,16 @@
+@@ -455,15 +1144,16 @@
  {
  	struct ath12k_base *ab = dp->ab;
  	struct ath12k_dp_rx_tid_rxq *rx_tid = ctx;
@@ -6510,7 +6519,7 @@
  	}
  
  	/* Retry the HAL_REO_CMD_UPDATE_RX_QUEUE command for entries
-@@ -474,44 +1155,29 @@
+@@ -474,44 +1164,29 @@
  	spin_unlock_bh(&dp->dp_lock);
  
  	elem = kzalloc_obj(*elem, GFP_ATOMIC);
@@ -6567,7 +6576,7 @@
  }
  EXPORT_SYMBOL(ath12k_dp_rx_tid_del_func);
  
-@@ -683,6 +1349,10 @@
+@@ -683,6 +1358,10 @@
  	ret = ath12k_dp_prepare_reo_update_elem(dp, peer, rx_tid);
  	if (ret) {
  		ath12k_warn(ab, "failed to alloc update_rxq_list for rx tid %u\n", tid);
@@ -6578,7 +6587,7 @@
  		ath12k_dp_rx_tid_cleanup(ab, &rx_tid->qbuf);
  		spin_unlock_bh(&dp->dp_lock);
  		return ret;
-@@ -1190,6 +1860,18 @@
+@@ -1190,6 +1869,18 @@
  		rx_info->rx_status->flag |= RX_FLAG_8023;
  		break;
  	case DP_RX_DECAP_TYPE_8023:
@@ -6597,7 +6606,7 @@
  		/*
  		 * Note that ethernet decap format indicates that the decapped
  		 * packet is either Ethernet 2 (DIX)  or 802.3 (uses SNAP/LLC).
-@@ -1216,8 +1898,12 @@
+@@ -1216,8 +1907,12 @@
  
  	peer = ath12k_dp_link_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
  
@@ -6611,7 +6620,7 @@
  
  	if (rx_info->addr2_present)
  		peer = ath12k_dp_link_peer_find_by_addr(dp, rx_info->addr2);
-@@ -1385,9 +2071,20 @@
+@@ -1385,9 +2080,20 @@
  	bool is_mcbc = rxcb->is_mcbc;
  
  	peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
@@ -6632,7 +6641,7 @@
  	status->link_valid = 0;
  	if (pubsta && pubsta->valid_links)
  		ath12k_hw_set_rx_link_id(dp->hw_params, peer, rxcb, status);
-@@ -1590,12 +2287,41 @@
+@@ -1590,12 +2296,41 @@
  }
  EXPORT_SYMBOL(ath12k_dp_rx_h_get_pn);
  
@@ -6674,7 +6683,7 @@
  	ath12k_dp_srng_cleanup(ab, &dp->rx_refill_buf_ring.refill_buf_ring);
  
  	for (i = 0; i < ab->hw_params->num_rxdma_per_pdev; i++) {
-@@ -1691,6 +2417,18 @@
+@@ -1691,6 +2426,18 @@
  		return ret;
  	}
  
@@ -6693,7 +6702,7 @@
  	return 0;
  }
  
-@@ -1705,6 +2443,30 @@
+@@ -1705,6 +2452,30 @@
  	idr_init(&dp->rxdma_mon_buf_ring.bufs_idr);
  	spin_lock_init(&dp->rxdma_mon_buf_ring.idr_lock);
  
@@ -6724,7 +6733,7 @@
  	ret = ath12k_dp_srng_setup(ab,
  				   &dp->rx_refill_buf_ring.refill_buf_ring,
  				   HAL_RXDMA_BUF, 0, 0,
-@@ -1772,6 +2534,19 @@
+@@ -1772,6 +2543,19 @@
  		return ret;
  	}
  
@@ -9769,10 +9778,10 @@
 +	if (!ab->hw_params->single_pdev_only ||
 +	    ahvif->vdev_type != WMI_VDEV_TYPE_AP)
 +		arg.passive |= !!(chandef->chan->flags & IEEE80211_CHAN_NO_IR);
- 
++
 +	/* U60_ATH12K_MAC_VDEV_START_TX_REFRESH */
 +	ath12k_dp_u60_vdev_tx_refresh(ar, arvif);
-+
+ 
 +	/* U60_ATH12K_MLO_VDEV_START_POST_CAC_V2 */
  	if (!restart)
  		ath12k_mac_mlo_get_vdev_args(arvif, &arg.ml);
@@ -9844,7 +9853,90 @@
  	return 0;
  }
  
-@@ -13768,13 +15838,56 @@
+@@ -13556,15 +15626,41 @@
+ }
+ EXPORT_SYMBOL(ath12k_mac_op_set_bitrate_mask);
+ 
++/* U60_RECONFIG_KICK_AP_STAS_RESET_PN */
++static void ath12k_u60_reconfig_kick_ap_sta_iter(void *data,
++						 struct ieee80211_sta *sta)
++{
++	struct ath12k_sta *ahsta = ath12k_sta_to_ahsta(sta);
++	struct ath12k_vif *ahvif = ahsta ? ahsta->ahvif : NULL;
++	u32 *kicked = data;
++
++	if (!ahvif || !ahvif->vif ||
++	    ahvif->vif->type != NL80211_IFTYPE_AP)
++		return;
++
++	/* WCN7850/WCN7851 SSR resets firmware TX CCMP/GCMP Packet Numbers (PN)
++	 * back to 1 while mac80211 reinstalls the pre-crash PTK. Kick AP STAs
++	 * via hostapd low-ack (>= 20-pkt threshold) so awake STAs re-handshake
++	 * immediately and sleeping STAs lose WLAN_STA_ASSOC in mac80211,
++	 * receiving an immediate Class-3 Deauth (Reason 7) on first wakeup TX
++	 * instead of silently dropping all DL packets on CCMP replay check.
++	 */
++	ieee80211_report_low_ack(sta, 64);
++	if (kicked)
++		(*kicked)++;
++}
++
+ void
+ ath12k_mac_op_reconfig_complete(struct ieee80211_hw *hw,
+ 				enum ieee80211_reconfig_type reconfig_type)
+ {
+ 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
++	struct ath12k_base *first_ab = NULL;
+ 	struct ath12k *ar;
+ 	struct ath12k_base *ab;
+ 	struct ath12k_vif *ahvif;
+ 	struct ath12k_link_vif *arvif;
++	bool has_up_ap = false;
+ 	int recovery_count, i;
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+@@ -13582,6 +15678,9 @@
+ 
+ 	for_each_ar(ah, ar, i) {
+ 		ab = ar->ab;
++		/* U60_RECONFIG_KICK_AP_STAS_CALL */
++		if (!first_ab)
++			first_ab = ab;
+ 
+ 		ath12k_warn(ar->ab, "pdev %d successfully recovered\n",
+ 			    ar->pdev->pdev_id);
+@@ -13627,6 +15726,10 @@
+ 			 * side, hence PN number mismatch will not happen.
+ 			 */
+ 			if (arvif->is_up &&
++			    ahvif->vdev_type == WMI_VDEV_TYPE_AP)
++				has_up_ap = true;
++
++			if (arvif->is_up &&
+ 			    ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+ 			    ahvif->vdev_subtype == WMI_VDEV_SUBTYPE_NONE) {
+ 				ieee80211_hw_restart_disconnect(ahvif->vif);
+@@ -13636,6 +15739,19 @@
+ 			}
+ 		}
+ 	}
++
++	/* U60_RECONFIG_KICK_AP_STAS_EXEC */
++	if (has_up_ap) {
++		u32 kicked = 0;
++
++		ieee80211_iterate_stations_mtx(hw,
++					       ath12k_u60_reconfig_kick_ap_sta_iter,
++					       &kicked);
++		if (kicked && first_ab)
++			ath12k_warn(first_ab,
++				    "u60_ssr: kicked %u AP STA(s) after FW recovery to refresh PTK/CCMP PN\n",
++				    kicked);
++	}
+ }
+ EXPORT_SYMBOL(ath12k_mac_op_reconfig_complete);
+ 
+@@ -13768,13 +15884,56 @@
  
  	lockdep_assert_wiphy(hw->wiphy);
  
@@ -9902,7 +9994,7 @@
  
  	db2dbm = test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
  			  ar->ab->wmi_ab.svc_map);
-@@ -13816,6 +15929,11 @@
+@@ -13816,6 +15975,11 @@
  		ath12k_fw_stats_reset(ar);
  	}
  
@@ -9914,7 +10006,7 @@
  	params.stats_id = WMI_REQUEST_RSSI_PER_CHAIN_STAT;
  	if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_CHAIN_SIGNAL)) &&
  	    ahsta->ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
-@@ -13833,12 +15951,20 @@
+@@ -13833,12 +15997,20 @@
  		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
  	}
  
@@ -9941,7 +10033,7 @@
  
  	spin_lock_bh(&dp->dp_lock);
  	peer = ath12k_dp_link_peer_find_by_addr(dp, arsta->addr);
-@@ -13915,12 +16041,24 @@
+@@ -13915,12 +16087,24 @@
  		link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
  	}
  
@@ -9971,7 +10063,7 @@
  
  	link_sinfo->tx_retries = peer->tx_retry_count;
  	link_sinfo->tx_failed = peer->tx_retry_failed;
-@@ -14633,7 +16771,7 @@
+@@ -14633,7 +16817,7 @@
  			comb = combinations + 1;
  			memcpy(comb, combinations, sizeof(*comb));
  			comb->num_different_channels = 2;
@@ -9980,7 +10072,7 @@
  		}
  
  		goto out;
-@@ -14743,7 +16881,9 @@
+@@ -14743,7 +16927,9 @@
  		.extended_capabilities_len =
  				sizeof(ath12k_if_types_ext_capa_ap),
  		.eml_capabilities = 0,
@@ -9991,7 +10083,7 @@
  	},
  };
  
-@@ -14924,7 +17064,9 @@
+@@ -14924,7 +17110,9 @@
  	ieee80211_hw_set(hw, REPORTS_LOW_ACK);
  	ieee80211_hw_set(hw, NO_VIRTUAL_MONITOR);
  
@@ -10002,7 +10094,7 @@
  		ieee80211_hw_set(hw, SUPPORTS_TX_ENCAP_OFFLOAD);
  		ieee80211_hw_set(hw, SUPPORTS_RX_DECAP_OFFLOAD);
  	}
-@@ -14970,8 +17112,20 @@
+@@ -14970,8 +17158,20 @@
  	 * WMI_SERVICE_READY_EXT2_EVENT if single_chip_mlo_supp is set.
  	 */
  	if (ab->ag->mlo_capable) {
@@ -10025,7 +10117,7 @@
  		wiphy->flags |= WIPHY_FLAG_SUPPORTS_MLO;
  
  		ieee80211_hw_set(hw, MLO_MCAST_MULTI_LINK_TX);
-@@ -14981,6 +17135,8 @@
+@@ -14981,6 +17181,8 @@
  	wiphy->tx_queue_len = ATH12K_QUEUE_LEN;
  	hw->offchannel_tx_hw_queue = ATH12K_HW_MAX_QUEUES - 1;
  	hw->max_rx_aggregation_subframes = IEEE80211_MAX_AMPDU_BUF_EHT;
@@ -10034,7 +10126,7 @@
  
  	hw->vif_data_size = sizeof(struct ath12k_vif);
  	hw->sta_data_size = sizeof(struct ath12k_sta);
-@@ -14989,6 +17145,8 @@
+@@ -14989,6 +17191,8 @@
  	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
  	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_STA_TX_PWR);
  	wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_ACK_SIGNAL_SUPPORT);
@@ -10043,7 +10135,7 @@
  	if (test_bit(WMI_TLV_SERVICE_BSS_COLOR_OFFLOAD,
  		     ab->wmi_ab.svc_map)) {
  		wiphy_ext_feature_set(wiphy, NL80211_EXT_FEATURE_BSS_COLOR);
-@@ -15417,6 +17575,19 @@
+@@ -15417,6 +17621,19 @@
  
  		ag->hw_links[ar->hw_link_id].device_id = ab->device_id;
  		ag->hw_links[ar->hw_link_id].pdev_idx = pdev_idx;

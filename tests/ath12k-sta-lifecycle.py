@@ -27,12 +27,32 @@ assert len(change) == 1
 stop = function("int ath12k_mac_vdev_stop(")
 assert "ar->num_started_vdevs--;" in stop
 
+reconfig_iter = function("static void ath12k_u60_reconfig_kick_ap_sta_iter(")
+reconfig_done = function("ath12k_mac_op_reconfig_complete(")
+assert "ahvif->vdev_type == WMI_VDEV_TYPE_AP" in reconfig_done
+assert "has_up_ap = true;" in reconfig_done
+assert "ieee80211_iterate_stations_mtx(hw," in reconfig_done
+assert "ath12k_u60_reconfig_kick_ap_sta_iter," in reconfig_done
+
 source = """
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+typedef uint32_t u32;
 enum { NL80211_IFTYPE_AP, NL80211_IFTYPE_STATION, OTHER };
 struct ieee80211_vif { int type; };
+struct ath12k_vif { struct ieee80211_vif *vif; };
+struct ath12k_sta { struct ath12k_vif *ahvif; };
+struct ieee80211_sta { struct ath12k_sta drv; int low_ack_pkts; };
+static inline struct ath12k_sta *ath12k_sta_to_ahsta(struct ieee80211_sta *sta)
+{
+    return sta ? &sta->drv : NULL;
+}
+static inline void ieee80211_report_low_ack(struct ieee80211_sta *sta, u32 num_packets)
+{
+    sta->low_ack_pkts = (int)num_packets;
+}
 struct ieee80211_bss_conf { void *chanctx_conf; };
 struct params { bool vdev_start_delay; };
 struct base { struct params *hw_params; };
@@ -44,7 +64,7 @@ struct ath12k_link_vif {
 };
 #define rcu_access_pointer(p) (p)
 #define ath12k_mac_get_link_bss_conf(v) ((v)->conf)
-""" + gate + """
+""" + gate + "\n" + reconfig_iter + """
 static void started(struct ath12k *ar, bool restart)
 {
     (void)restart;
@@ -99,6 +119,20 @@ int main(void)
     assert(ar.num_started_vdevs == 0);
     started(&ar, false);
     assert(ar.num_started_vdevs == 1);
+
+    struct ieee80211_vif ap_vif = {NL80211_IFTYPE_AP};
+    struct ieee80211_vif sta_vif = {NL80211_IFTYPE_STATION};
+    struct ath12k_vif ap_ahvif = {&ap_vif};
+    struct ath12k_vif sta_ahvif = {&sta_vif};
+    struct ieee80211_sta ap_client = {{&ap_ahvif}, 0};
+    struct ieee80211_sta repeater_peer = {{&sta_ahvif}, 0};
+    struct ieee80211_sta orphan_sta = {{NULL}, 0};
+    u32 kicked = 0;
+    ath12k_u60_reconfig_kick_ap_sta_iter(&kicked, &repeater_peer);
+    ath12k_u60_reconfig_kick_ap_sta_iter(&kicked, &orphan_sta);
+    assert(kicked == 0 && repeater_peer.low_ack_pkts == 0 && orphan_sta.low_ack_pkts == 0);
+    ath12k_u60_reconfig_kick_ap_sta_iter(&kicked, &ap_client);
+    assert(kicked == 1 && ap_client.low_ack_pkts >= 20);
 }
 """
 with tempfile.TemporaryDirectory() as td:
