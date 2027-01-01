@@ -690,7 +690,7 @@ elif [ "$cfg_mode" = "manual" ] && [ -n "$cfg_apn" ]; then
 	PROFILE=0
 	export U60_CALL_AUTH="$cfg_auth" U60_CALL_USER="$cfg_user" U60_CALL_PASS="$cfg_pass"
 	APN_ARGS="--apn=$cfg_apn"
-	log "Applying custom APN configuration: apn=$cfg_apn pdp=$cfg_pdp auth=$cfg_auth sub=$SUB iccid=${cur_sim_iccid:-unknown}"
+	log "Applying custom APN configuration: apn=$cfg_apn pdp=$cfg_pdp auth=$cfg_auth sub=$SUB"
 elif [ "$SUB" = "2" ] && [ -n "$auto_apn" ]; then
 	PROFILE=0
 	export U60_CALL_AUTH=NONE
@@ -699,12 +699,16 @@ fi
 
 # Wait for NAS PS registration before launching WDS start_network so cold-boot RF search
 # never triggers transient QMI CallFailed (14) restart loops.
-nas_wait=0
-nas_logged=0
-while [ "$nas_wait" -lt 25 ]; do
+stop_if_data_disabled() {
 	if [ -f /data/openwrt-custom/state/mobile-data.disabled ] || [ -f /data/openwrt-custom/state/airplane-mode.enabled ]; then
 		exit 0
 	fi
+}
+
+nas_wait=0
+nas_logged=0
+while [ "$nas_wait" -lt 25 ]; do
+	stop_if_data_disabled
 	if [ "$SUB" = "2" ] && [ -x /usr/sbin/u60-nas-ctl ]; then
 		nas_ss="$(/usr/sbin/u60-nas-ctl nas-poll internal 2>/dev/null || :)"
 		if printf '%s\n' "$nas_ss" | grep -q '"registered":true'; then
@@ -724,10 +728,12 @@ while [ "$nas_wait" -lt 25 ]; do
 	sleep 1 &
 	wait $! || exit 0
 done
+# Registration may have succeeded, or the final sleep expired, after a toggle.
+stop_if_data_disabled
 
 [ -n "$cur_sim_iccid" ] && printf '%s\n' "$cur_sim_iccid" > /tmp/run/u60-5g.iccid 2>/dev/null || rm -f /tmp/run/u60-5g.iccid
 : > /tmp/run/u60-5g-booted 2>/dev/null || :
-log "Starting u60-qmi-wwan 5G session manager (${COLD_FLAG:-warm} sub=$SUB ep=$EP_IFACE mux=$MUX_ID profile=$PROFILE ip-family=$IP_FAM rx=$RX_PIPE tx=$TX_PIPE iccid=${cur_sim_iccid:-unknown})"
+log "Starting u60-qmi-wwan 5G session manager (${COLD_FLAG:-warm} sub=$SUB ep=$EP_IFACE mux=$MUX_ID profile=$PROFILE ip-family=$IP_FAM rx=$RX_PIPE tx=$TX_PIPE)"
 # shellcheck disable=SC2086
 /usr/sbin/u60-qmi-wwan --node=3 --ep-iface="$EP_IFACE" --mux-id="$MUX_ID" --profile="$PROFILE" --subscription="$SUB" \
 	--ip-family="$IP_FAM" $APN_ARGS \
