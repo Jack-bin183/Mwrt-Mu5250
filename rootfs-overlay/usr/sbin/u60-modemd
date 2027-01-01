@@ -3844,7 +3844,7 @@ function build_full_state(ui_active) {
 			} else {
 				g_wifi_down_since = 0;
 			}
-			if (!ap_up || w_cli > 0 || scr_is_on || has_usb_any || wifi_idle_off_min <= 0) {
+			if (!ap_up || w_cli > 0 || scr_is_on || has_usb_any || wifi_idle_off_min <= 0 || wj.repeater?.enabled) {
 				fs.writefile('/tmp/u60-wifi-idle-since', '' + uptime);
 			} else {
 				let since_u = int(read_first('/tmp/u60-wifi-idle-since', '0')) || 0;

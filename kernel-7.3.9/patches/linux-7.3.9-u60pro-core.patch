@@ -11390,7 +11390,7 @@
  #include <linux/cleanup.h>
  #include <linux/percpu.h>
  #include <linux/refcount.h>
-@@ -26,6 +27,278 @@
+@@ -26,6 +27,315 @@
  #include "p2p.h"
  #include "testmode.h"
  
@@ -11628,6 +11628,43 @@
 +		put_unaligned_le16(capa, mle->variable + off);
 +	}
 +
++	/* U60_ATH12K_ASSOC_RESP_TTLM_VALID_LINKS_GUARD */
++	if (is_assoc && (control & IEEE80211_MLC_BASIC_PRES_LINK_ID) &&
++	    common_len > sizeof(struct ieee80211_mle_basic_common_info) &&
++	    ttlm_elem->datalen == 14 &&
++	    ttlm_elem->data[0] == WLAN_EID_EXT_TID_TO_LINK_MAPPING &&
++	    ttlm_elem->data[1] == 0x32 && ttlm_elem->data[2] == 0xff) {
++		u8 ap_lid = mle->variable[sizeof(struct ieee80211_mle_basic_common_info)] & 0x0f;
++		u8 assoc_mask = (ap_lid < 8) ? BIT(ap_lid) : 0;
++		const u8 *sub_start = mle->variable + common_len;
++		size_t sub_rem = mle_len - sizeof(*mle) - common_len;
++		const struct element *sub;
++
++		for_each_element(sub, sub_start, sub_rem) {
++			u16 sta_ctrl, status_code = 0;
++			u8 plid, info_len;
++
++			if (sub->id != 0 ||
++			    !ieee80211_mle_basic_sta_prof_size_ok(sub->data,
++								 sub->datalen))
++				continue;
++			sta_ctrl = get_unaligned_le16(sub->data);
++			plid = sta_ctrl & 0x0f;
++			info_len = sub->data[2];
++			if ((sta_ctrl & IEEE80211_MLE_STA_CONTROL_COMPLETE_PROFILE) &&
++			    sub->datalen >= 2 + (size_t)info_len + 4)
++				status_code = get_unaligned_le16(
++					sub->data + 2 + info_len + 2);
++			if (status_code == 0 && plid < 8)
++				assoc_mask |= BIT(plid);
++		}
++		if (assoc_mask && !(assoc_mask & ttlm_elem->data[6])) {
++			u8 *rw_map = frame + ((const u8 *)ttlm_elem->data - frame) + 6;
++
++			memset(rw_map, assoc_mask, 8);
++		}
++	}
++
 +	/* IEEE Std 802.11be-2024 Table 9-35 / 9-36 / 9-42: relocate Ext 109
 +	 * (TID-To-Link Mapping) before trailing Vendor Specific (EID 221) IEs
 +	 * without altering total frame length or earlier TIM/MBSSID/MLE offsets.
@@ -11669,7 +11706,7 @@
  struct ath12k_wmi_svc_ready_parse {
  	bool wmi_svc_bitmap_done;
  };
-@@ -427,8 +700,10 @@
+@@ -427,8 +737,10 @@
  		(ret != -EAGAIN);
  	}), WMI_SEND_TIMEOUT_HZ);
  
@@ -11681,7 +11718,7 @@
  
  	return ret;
  }
-@@ -513,6 +788,12 @@
+@@ -513,6 +825,12 @@
  	fw_pdev->supported_bands = supported_bands;
  	fw_pdev->pdev_id = ath12k_wmi_mac_phy_get_pdev_id(mac_caps);
  	fw_pdev->phy_id = le32_to_cpu(mac_caps->phy_id);
@@ -11694,7 +11731,7 @@
  	ab->fw_pdev_count++;
  
  	/* Take non-zero tx/rx chainmask. If tx/rx chainmask differs from
-@@ -2083,6 +2364,8 @@
+@@ -2083,6 +2401,8 @@
  	tlv = ptr;
  	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_BYTE, aligned_len);
  	memcpy(tlv->value, bcn->data, bcn->len);
@@ -11703,7 +11740,7 @@
  
  	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_BCN_TMPL_CMDID);
  	if (ret) {
-@@ -2265,11 +2548,21 @@
+@@ -2265,11 +2585,21 @@
  	      (sizeof(*he_mcs) * arg->peer_he_mcs_count) +
  	      TLV_HDR_SIZE + (sizeof(*eht_mcs) * arg->peer_eht_mcs_count);
  
@@ -11728,7 +11765,7 @@
  
  	skb = ath12k_wmi_alloc_skb(wmi->wmi_ab, len);
  	if (!skb)
-@@ -2425,6 +2718,9 @@
+@@ -2425,6 +2755,9 @@
  	ml_params->logical_link_idx = cpu_to_le32(arg->ml.logical_link_idx);
  	ml_params->ml_peer_id = cpu_to_le32(arg->ml.ml_peer_id);
  	ml_params->ieee_link_id = cpu_to_le32(arg->ml.ieee_link_id);
@@ -11738,7 +11775,7 @@
  
  	eml_cap = arg->ml.eml_cap;
  	if (u16_get_bits(eml_cap, IEEE80211_EML_CAP_EMLSR_SUPP)) {
-@@ -2468,7 +2764,10 @@
+@@ -2468,7 +2801,10 @@
  		cmd->peer_eht_ops = cpu_to_le32(IEEE80211_EHT_OPER_MCS15_DISABLE);
  
  	tlv = ptr;
@@ -11750,7 +11787,7 @@
  	/* fill ML Partner links */
  	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_STRUCT, len);
  	ptr += TLV_HDR_SIZE;
-@@ -2476,10 +2775,37 @@
+@@ -2476,10 +2812,37 @@
  	if (len == 0)
  		goto send;
  
@@ -11788,7 +11825,7 @@
  		partner_info->tlv_header = ath12k_wmi_tlv_cmd_hdr(cmd,
  								  sizeof(*partner_info));
  		partner_info->vdev_id = cpu_to_le32(arg->ml.partner_info[i].vdev_id);
-@@ -2502,10 +2828,55 @@
+@@ -2502,10 +2865,55 @@
  
  		partner_info->logical_link_idx =
  			cpu_to_le32(arg->ml.partner_info[i].logical_link_idx);
@@ -11844,7 +11881,7 @@
  	ath12k_dbg(ar->ab, ATH12K_DBG_WMI,
  		   "wmi peer assoc vdev id %d assoc id %d peer mac %pM peer_flags %x rate_caps %x peer_caps %x listen_intval %d ht_caps %x max_mpdu %d nss %d phymode %d peer_mpdu_density %d vht_caps %x he cap_info %x he ops %x he cap_info_ext %x he phy %x %x %x peer_bw_rxnss_override %x peer_flags_ext %x eht mac_cap %x %x eht phy_cap %x %x %x peer_eht_ops %x\n",
  		   cmd->vdev_id, cmd->peer_associd, arg->peer_mac,
-@@ -2532,6 +2903,77 @@
+@@ -2532,6 +2940,77 @@
  	return ret;
  }
  
@@ -11922,7 +11959,7 @@
  void ath12k_wmi_start_scan_init(struct ath12k *ar,
  				struct ath12k_wmi_scan_req_arg *arg)
  {
-@@ -4009,6 +4451,8 @@
+@@ -4009,6 +4488,8 @@
  	tlv = ptr;
  	tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_BYTE, aligned_len);
  	memcpy(tlv->value, tmpl->data, tmpl->len);
@@ -11931,7 +11968,7 @@
  
  	ret = ath12k_wmi_cmd_send(ar->wmi, skb, WMI_PRB_TMPL_CMDID);
  	if (ret) {
-@@ -4199,6 +4643,7 @@
+@@ -4199,6 +4680,7 @@
  	wmi_cfg->bpf_instruction_size = cpu_to_le32(tg_cfg->bpf_instruction_size);
  	wmi_cfg->max_bssid_rx_filters = cpu_to_le32(tg_cfg->max_bssid_rx_filters);
  	wmi_cfg->use_pdev_id = cpu_to_le32(tg_cfg->use_pdev_id);
@@ -11939,7 +11976,7 @@
  	wmi_cfg->flag1 = cpu_to_le32(tg_cfg->atf_config |
  				     WMI_RSRC_CFG_FLAG1_BSS_CHANNEL_INFO_64 |
  				     WMI_RSRC_CFG_FLAG1_ACK_RSSI);
-@@ -7089,6 +7534,8 @@
+@@ -7089,6 +7571,8 @@
  
  		ether_addr_copy(ab->mac_addr,
  				fixed_param.ready_event_min.mac_addr.addr);
@@ -11948,7 +11985,7 @@
  		ab->pktlog_defs_checksum = le32_to_cpu(fixed_param.pktlog_defs_checksum);
  		ab->wmi_ready = true;
  		break;
-@@ -7325,7 +7772,11 @@
+@@ -7325,7 +7809,11 @@
  		goto exit;
  	}
  
@@ -11961,7 +11998,7 @@
  	    (rx_ev.status & (WMI_RX_STATUS_ERR_DECRYPT |
  			     WMI_RX_STATUS_ERR_KEY_CACHE_MISS |
  			     WMI_RX_STATUS_ERR_CRC))) {
-@@ -7428,6 +7879,10 @@
+@@ -7428,6 +7916,10 @@
  
  	if (ieee80211_is_beacon(hdr->frame_control))
  		ath12k_mac_handle_beacon(ar, skb);
@@ -11972,7 +12009,7 @@
  
  send_rx:
  	ath12k_dbg(ab, ATH12K_DBG_MGMT,
-@@ -7625,6 +8080,16 @@
+@@ -7625,6 +8117,16 @@
  		   "peer sta kickout event %pM reason: %d rssi: %d\n",
  		   arg.mac_addr, arg.reason, arg.rssi);
  
@@ -11989,7 +12026,7 @@
  	switch (arg.reason) {
  	case WMI_PEER_STA_KICKOUT_REASON_INACTIVITY:
  		if (arvif->ahvif->vif->type == NL80211_IFTYPE_STATION) {
-@@ -8447,8 +8912,11 @@
+@@ -8447,8 +8949,11 @@
  			goto exit;
  		}
  
@@ -12002,7 +12039,7 @@
  			spin_lock_bh(&ab->base_lock);
  			arsta = ath12k_link_sta_find_by_addr(ab, arvif->bssid);
  			if (arsta) {
-@@ -8563,6 +9031,12 @@
+@@ -8563,6 +9068,12 @@
  		return -EPROTO;
  	}
  
@@ -12015,7 +12052,7 @@
  	ath12k_dbg(ab, ATH12K_DBG_WMI,
  		   "stats bssid %pM vif %p\n",
  		   arvif->bssid, arvif->ahvif->vif);
-@@ -8661,9 +9135,9 @@
+@@ -8661,9 +9172,9 @@
  		}
  		rcu_read_unlock();
  
@@ -12028,7 +12065,7 @@
  
  		list_splice_tail_init(&stats->vdevs,
  				      &ar->fw_stats.vdevs);
-@@ -10377,6 +10851,11 @@
+@@ -10377,6 +10888,11 @@
  	case WMI_VDEV_START_RESP_EVENTID:
  		ath12k_vdev_start_resp_event(ab, skb);
  		break;

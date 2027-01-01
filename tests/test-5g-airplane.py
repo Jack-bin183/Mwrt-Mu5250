@@ -30,7 +30,7 @@ sleep() {
 }
 run_qmi_diag() { mark arm; }
 flock() {
-    n=$(wc -l < calls)
+    n=$(wc -l < calls | tr -d ' ')
     mark "lock$n"
     [ "$event" != timeout ]
 }
