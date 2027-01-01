@@ -863,9 +863,8 @@ function annotate_sms_read(messages, read_arr) {
 }
 
 function save_scr_sms_cache(obj) {
-	let tmp = `${SCR_SMS_CACHE}.tmp.${MY_PID}`;
-	fs.writefile(tmp, sprintf('%J\n', obj));
-	fs.rename(tmp, SCR_SMS_CACHE);
+	// Publish here only. Callers may refresh concurrently and must not re-publish stdout.
+	return writeJsonAtomic(SCR_SMS_CACHE, obj);
 }
 
 function load_sms_archive() {
@@ -1073,12 +1072,11 @@ function collect_sms_list(readonly, skip_lock) {
 		});
 	}
 
-	if (alock) alock.close();
-
 	sort(singles, (a, b) => (b.time > a.time) ? 1 : ((b.time < a.time) ? -1 : (b.index - a.index)));
 	let unread_count = annotate_sms_read(singles, read_arr);
 	let res = { ok: true, count: length(singles), unread_count, messages: singles, nv_slots_used: nv_raw_cnt };
 	save_scr_sms_cache(res);
+	if (alock) alock.close();
 	return res;
 }
 
