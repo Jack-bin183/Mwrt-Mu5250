@@ -105,8 +105,9 @@ static bool ipa_u60_wdi3_pipes_active(void) { return active; }
     cleanup = function(dp, "static void ath12k_dp_cleanup(struct ath12k_base *ab)\n{")
     assert cleanup.index("ath12k_dp_rx_stop_u60") < cleanup.index("ath12k_dp_cc_cleanup")
     assert cleanup.index("ath12k_dp_rx_stop_u60") < cleanup.index("ath12k_dp_srng_common_cleanup")
-    ml = peer[peer.index("Phase 1 registers"):]
+    ml = peer[peer.index("int ath12k_peer_mlo_link_peers_delete("):]
     assert ml.index("ath12k_u60_reo_delete_begin") < ml.index("ath12k_dp_peer_cleanup")
+    assert ml.index("ath12k_dp_peer_cleanup") < ml.index("ath12k_peer_delete_send")
     assert ml.count("ath12k_u60_reo_delete_end") == 2
 
 body = function(rx, "static void ath12k_u60_reo_tid_defer_cleanup")

@@ -113,10 +113,12 @@ class Wifi7PerfAndMloTest(unittest.TestCase):
         self.assertIn("#define U60_REO_QUAR_MAX_ENTRIES\t4096", PATCH)
         self.assertIn("U60_REO_QUAR_NO_PREMATURE_INFLIGHT_UNMAP", PATCH)
         self.assertIn("if (del_inflight || time_before(jiffies, q->free_after))", PATCH)
-        self.assertIn("U60_RECONFIG_KICK_AP_STAS_RESET_PN", PATCH)
-        self.assertIn("ath12k_u60_reconfig_kick_ap_sta_iter", PATCH)
-        self.assertIn("ieee80211_report_low_ack(sta, 64);", PATCH)
-        self.assertIn("ieee80211_iterate_stations_mtx(hw,", PATCH)
+        self.assertIn("U60_ML_PEER_DEL_PHASE0_REO_PARTNER_FIRST", PATCH)
+        self.assertIn("partner_links = links & ~BIT(prim_lid);", PATCH)
+        self.assertIn("U60_DP_MARK_TID_INACTIVE_BY_QADDR", PATCH)
+        self.assertIn("U60_RECONFIG_SSR_GEN_NOTIFY", PATCH)
+        self.assertIn("module_param_named(u60_ssr_gen, ath12k_u60_ssr_gen, uint, 0444);", PATCH)
+        self.assertNotIn("ieee80211_report_low_ack(sta, 64);", PATCH)
 
 
 if __name__ == "__main__":
