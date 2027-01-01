@@ -338,9 +338,15 @@ while :; do
 		# Arm MPSS OTA QoS capture BEFORE bringing RF online so cold-boot auto-attached
 		# 5G SA / LTE PDU sessions (e.g. China Telecom ctlte/ctnet) are captured on first attach.
 		run_qmi_diag arm-ambr >/dev/null 2>&1 || :
-		log "Modem cold-booted in CFUN=0 ($dms_out); turning radio online (CFUN=1)"
-		/usr/sbin/u60-nas-ctl at "AT+CFUN=1" >/dev/null 2>&1 || \
-			qmicli --device=qrtr://3 --dms-set-operating-mode=online >/dev/null 2>&1 || :
+		# Airplane mode can be enabled while DIAG or the AT request is pending.
+		if [ ! -f /data/openwrt-custom/state/airplane-mode.enabled ]; then
+			if /usr/sbin/u60-nas-ctl at "AT+CFUN=1" >/dev/null 2>&1; then
+				log "Requested radio online via AT after DMS report ($dms_out)"
+			elif [ ! -f /data/openwrt-custom/state/airplane-mode.enabled ]; then
+				qmicli --device=qrtr://3 --dms-set-operating-mode=online >/dev/null 2>&1 || :
+				log "Requested radio online via DMS after AT failure ($dms_out)"
+			fi
+		fi
 	fi
 	attempt=$((attempt + 1))
 	if [ "$attempt" -ge 45 ]; then
@@ -474,13 +480,26 @@ fi
 # On live SIM hot-swap / eSIM profile switch (especially same-carrier swaps where Qualcomm MCFG
 # does not reload .mbn or drop Initial Attach PDN) or after restoring CID 1, perform a clean
 # RF LPM detach/re-attach so NAS negotiates a fresh attach APN for the current SIM.
+reattach_cfun() (
+	exec 8>/tmp/u60-at.lock
+	_i=0
+	while ! flock -n 8 2>/dev/null; do
+		_i=$((_i + 1))
+		[ "$_i" -lt 25 ] || exit 1
+		sleep 0.2
+	done
+	# Recheck under the lock, including after the detach delay.
+	[ ! -f /data/openwrt-custom/state/airplane-mode.enabled ] || exit 1
+	/usr/sbin/u60-nas-ctl at "AT+CFUN=$1" >/dev/null 2>&1
+)
+
 if [ "$reattach_needed" = "true" ] || [ "$reattach_needed" = "1" ]; then
 	if [ ! -f /data/openwrt-custom/state/airplane-mode.enabled ] && \
 	   ! grep -qE '"call_state":"(dialing|alerting|incoming|active|holding|waiting)"' /tmp/u60-voice-state.json 2>/dev/null; then
-		log "Refreshing modem NAS attach context for SIM ${cur_sim_iccid:-unknown} (cid1_restored=$cid1_changed)..."
-		( exec 8>/tmp/u60-at.lock; _i=0; while ! flock -n 8 2>/dev/null; do _i=$((_i+1)); [ $_i -lt 25 ] || exit 1; sleep 0.2; done; /usr/sbin/u60-nas-ctl at 'AT+CFUN=4' >/dev/null 2>&1 ) || :
+		log "Refreshing modem NAS attach context (cid1_restored=$cid1_changed)..."
+		reattach_cfun 4 || :
 		sleep 1
-		( exec 8>/tmp/u60-at.lock; _i=0; while ! flock -n 8 2>/dev/null; do _i=$((_i+1)); [ $_i -lt 25 ] || exit 1; sleep 0.2; done; /usr/sbin/u60-nas-ctl at 'AT+CFUN=1' >/dev/null 2>&1 ) || :
+		reattach_cfun 1 || :
 		sleep 1
 	fi
 fi
