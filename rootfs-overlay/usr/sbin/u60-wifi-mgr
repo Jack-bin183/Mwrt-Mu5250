@@ -3390,7 +3390,9 @@ if (cmd == 'status') {
 	ctx.load('u60_wifi');
 	if (!ctx.get('u60_wifi', 'repeater')) ctx.set('u60_wifi', 'repeater', 'repeater');
 	let was_en = (ctx.get('u60_wifi', 'repeater', 'enabled') ?? '0') == '1';
-	let next_ssid = (p.ssid != null) ? replace('' + p.ssid, /[\r\n]+/g, '') : (ctx.get('u60_wifi', 'repeater', 'ssid') || '');
+	let prev_ssid = ctx.get('u60_wifi', 'repeater', 'ssid') || '';
+	let next_ssid = (p.ssid != null) ? replace('' + p.ssid, /[\r\n]+/g, '') : prev_ssid;
+	let switching = next_ssid !== prev_ssid;
 	if (p.ssid != null && (length(next_ssid) > 32)) {
 		print('{"ok":false,"error":"SSID length must be <= 32"}\n');
 		exit(1);
@@ -3410,6 +3412,10 @@ if (cmd == 'status') {
 			}
 		}
 	}
+	// Omitted fields belong to the current SSID only. In particular a
+	// missing saved profile must not borrow the previous network's key.
+	if ((switching && final_key == null) || (next_enc == 'none' && (switching || p.encryption)))
+		final_key = '';
 	let eff_key = (final_key != null) ? final_key : (ctx.get('u60_wifi', 'repeater', 'key') || '');
 	let want_en = (p.enabled != null) ? !!p.enabled : was_en;
 	if (next_enc != 'none' && (want_en || (final_key != null && length(final_key) > 0))) {
@@ -3429,8 +3435,8 @@ if (cmd == 'status') {
 
 	if (p.enabled != null) ctx.set('u60_wifi', 'repeater', 'enabled', p.enabled ? '1' : '0');
 	if (p.ssid != null)    ctx.set('u60_wifi', 'repeater', 'ssid', next_ssid);
-	if (p.bssid != null) {
-		let cbssid = trim('' + p.bssid);
+	if (p.bssid != null || switching) {
+		let cbssid = trim('' + (p.bssid ?? ''));
 		ctx.set('u60_wifi', 'repeater', 'bssid', match(cbssid, /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/) ? lc(cbssid) : '');
 	}
 	if (p.encryption || (p.use_saved && next_enc)) ctx.set('u60_wifi', 'repeater', 'encryption', next_enc);
