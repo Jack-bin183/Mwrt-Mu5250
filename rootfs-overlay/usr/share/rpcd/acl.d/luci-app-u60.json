@@ -14,6 +14,7 @@
 				"/proc/net/arp": [ "read" ],
 				"/proc/net/u60_client_stats": [ "read" ],
 				"/proc/[0-9]*/net/arp": [ "read" ],
+				"/proc/[0-9]*/net/u60_client_stats": [ "read" ],
 				"/proc/sys/net/netfilter/nf_conntrack_count": [ "read" ],
 				"/proc/sys/net/netfilter/nf_conntrack_max": [ "read" ],
 				"/data/openwrt-custom/state/sms_read.dat": [ "read" ],

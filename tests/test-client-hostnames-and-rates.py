@@ -13,6 +13,8 @@ HOTPLUG = ROOT / "rootfs-overlay/etc/hotplug.d/dhcp/90-u60-hostnames"
 WIFI_MGR = ROOT / "rootfs-overlay/usr/sbin/u60-wifi-mgr"
 MODEMD = ROOT / "rootfs-overlay/usr/sbin/u60-modemd"
 U60_API = ROOT / "rootfs-overlay/www/cgi-bin/u60-api"
+U60_CTL = ROOT / "rootfs-overlay/usr/bin/u60-ctl"
+RPCD_ACL = ROOT / "rootfs-overlay/usr/share/rpcd/acl.d/luci-app-u60.json"
 WIFI_JS = ROOT / "rootfs-overlay/www/luci-static/resources/view/u60/wifi.js"
 ARGON_OV = ROOT / "rootfs-overlay/www/luci-static/resources/argon-overview.js"
 CARBON_JS = ROOT / "rootfs-overlay/www/luci-static/carbon/carbon-dash.js"
@@ -105,11 +107,18 @@ class TestClientHostnamesAndRates(unittest.TestCase):
         self.assertIn("u60_br_nf_pre_routing", ipa)
         self.assertIn("u60_br_nf_post_routing", ipa)
 
-        # PC & H5 WebUIs render per-client live downlink & uplink speeds
+        # PC & H5 WebUIs render per-client live downlink & uplink speeds without '—' flicker
+        acl = RPCD_ACL.read_text()
+        ctl = U60_CTL.read_text()
+        self.assertIn('"/proc/net/u60_client_stats": [ "read" ]', acl)
+        self.assertIn('"/proc/[0-9]*/net/u60_client_stats": [ "read" ]', acl)
+        self.assertIn("let client_stats = fs.readfile('/proc/net/u60_client_stats')", ctl)
         self.assertIn("(txR > 0 && rxR > 0) ? (txR + ' / ' + rxR + ' Mbps')", wj)
         self.assertIn("实时速率 (下行 / 上行)", wj)
-        self.assertIn("deviceTraffic: () => fs.read('/proc/net/u60_client_stats')", ao)
+        self.assertIn("deviceTraffic: () => getDashMetrics()", ao)
+        self.assertIn("parseU60ClientStats(m.client_stats, u60Cache)", ao)
         self.assertIn("view.clients.rateNodes.set(macKey", cb)
+        self.assertIn("this.lastResult = continuous ? res : null;", cb)
         self.assertIn("function read_client_stats_live()", api)
         self.assertIn("function updateClientRatesFromState(st)", h5)
 
@@ -278,6 +287,44 @@ int main(void) {
             self.assertEqual(out[0], "T1:10000000,2000000,8000000,1000000,8000,4000")
             self.assertEqual(out[1], "T2:10000000,2000000,8000000,1000000")
             self.assertEqual(out[2], "T3:0,0")
+
+    def test_carbon_device_rates_never_flickers_dash_on_early_or_duplicate_sample(self):
+        if not shutil.which("node"):
+            return
+        cb = CARBON_JS.read_text()
+        a = cb.index("const MAC_RE =")
+        b = cb.index("C.parseArp =")
+        js = (
+            "const C = {};\n"
+            + cb[a:b] +
+            """
+const dr = new C.DeviceRates();
+const mk = (ms, rx, tx) => ({
+    source: 'u60_hw', interval: 2, mono_ms: ms,
+    columns: ['mac', 'rx_bytes', 'tx_bytes'],
+    data: [['02:11:22:33:44:aa', rx, tx]]
+});
+const r0 = dr.update(mk(10000, 1000, 500), 10000);
+if (r0.seconds !== null) throw new Error('r0 should wait for baseline');
+const r1 = dr.update(mk(12000, 5000, 2500), 12000);
+if (r1.seconds !== 2 || r1.rates.get('02:11:22:33:44:aa').down !== 2000)
+    throw new Error('r1 expected 2000 B/s: ' + JSON.stringify(r1));
+// Duplicate cached mono_ms (dt = 0) and early jitter sample (dt = 1.1s < 1.3s) MUST hold lastResult without flashing null!
+const rDup = dr.update(mk(12000, 5000, 2500), 13000);
+if (rDup.seconds === null || rDup.rates.get('02:11:22:33:44:aa').down !== 2000)
+    throw new Error('rDup flashed null!');
+const rEarly = dr.update(mk(13100, 7200, 3600), 13100);
+if (rEarly.seconds === null || rEarly.rates.get('02:11:22:33:44:aa').down !== 2000)
+    throw new Error('rEarly flashed null!');
+// Next normal sample (mono_ms = 14000, dt = 2.0s from preserved 12000 baseline!) computes clean delta
+const r2 = dr.update(mk(14000, 11000, 4500), 14000);
+if (r2.seconds !== 2 || r2.rates.get('02:11:22:33:44:aa').down !== 3000)
+    throw new Error('r2 expected 3000 B/s from preserved baseline: ' + r2.seconds);
+console.log('DEVICE_RATES_NO_FLICKER_OK');
+"""
+        )
+        out = subprocess.check_output(["node", "-e", js], text=True).strip()
+        self.assertEqual(out, "DEVICE_RATES_NO_FLICKER_OK")
 
 
 if __name__ == "__main__":

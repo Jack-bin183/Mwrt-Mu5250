@@ -3837,6 +3837,7 @@ if (cmd == 'signaling') {
 		}
 	}
 	let dj = safe_json(fs.readfile('/data/openwrt-custom/state/dashboard.json'), {});
+	let client_stats = fs.readfile('/proc/net/u60_client_stats') || fs.readfile('/sys/kernel/debug/ipa_client_stats') || '';
 	print(sprintf('%J\n', {
 		ok: true,
 		sample_ms,
@@ -3844,6 +3845,7 @@ if (cmd == 'signaling') {
 		meminfo,
 		conntrack: [ ct_cnt !== '' ? int(ct_cnt, 10) : null, ct_max !== '' ? int(ct_max, 10) : null ],
 		arp,
+		client_stats,
 		netdevs,
 		layout: '' + (dj.layout || '')
 	}));

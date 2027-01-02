@@ -1003,8 +1003,8 @@
 	/* Sampled averages from cumulative per-MAC counters. Missing records, resets,
 	 * failed reads and suspended tabs never count as zero. Records cannot create
 	 * discovered devices, and query frequency never exceeds the collector cadence. */
-	C.DeviceRates = function () { this.previous = null; };
-	C.DeviceRates.prototype.reset = function () { this.previous = null; };
+	C.DeviceRates = function () { this.previous = null; this.lastResult = null; };
+	C.DeviceRates.prototype.reset = function () { this.previous = null; this.lastResult = null; };
 	C.DeviceRates.prototype.update = function (sample, now) {
 		const invalid = () => { this.reset(); return null; };
 		if (!sample || !Number.isFinite(now) || !Number.isFinite(sample.interval) || sample.interval < 1 ||
@@ -1032,16 +1032,23 @@
 		const prevTs = previous ? ((Number.isFinite(previous.mono_ms) && previous.mono_ms > 0 && Number.isFinite(sample.mono_ms) && sample.mono_ms > 0) ? previous.mono_ms : previous.time) : 0;
 		const dt = previous ? (sampleTs - prevTs) / 1000 : 0;
 		const minDt = Math.max(0.5, sample.interval * 0.65);
-		const continuous = previous && previous.interval === sample.interval && dt >= minDt && dt <= Math.max(15, sample.interval * 4);
+		const maxDt = Math.max(15, sample.interval * 4);
+		const continuous = previous && previous.interval === sample.interval && dt >= minDt && dt <= maxDt;
+		// An early or duplicate cached read (0 <= dt < minDt) must neither advance the baseline nor flash '—'.
+		if (previous && previous.interval === sample.interval && dt >= 0 && dt < minDt) {
+			if (this.lastResult && (now - previous.time) <= maxDt * 1000)
+				return this.lastResult;
+			return { rates: rates, interval: sample.interval, seconds: null, source: sample.source };
+		}
 		if (continuous) counters.forEach((value, mac) => {
 			const old = previous.counters.get(mac);
 			if (old && value.identity === old.identity && value.rx >= old.rx && value.tx >= old.tx)
 				rates.set(mac, { down: (value.rx - old.rx) / dt, up: (value.tx - old.tx) / dt });
 		});
-		// An early read must not move the baseline closer to the next sample.
-		if (!previous || dt <= 0 || dt >= minDt || previous.interval !== sample.interval)
-			this.previous = { counters: counters, interval: sample.interval, time: now, mono_ms: Number.isFinite(sample.mono_ms) ? sample.mono_ms : 0, source: sample.source };
-		return { rates: rates, interval: sample.interval, seconds: continuous ? dt : null, source: sample.source };
+		this.previous = { counters: counters, interval: sample.interval, time: now, mono_ms: Number.isFinite(sample.mono_ms) ? sample.mono_ms : 0, source: sample.source };
+		const res = { rates: rates, interval: sample.interval, seconds: continuous ? dt : null, source: sample.source };
+		this.lastResult = continuous ? res : null;
+		return res;
 	};
 
 	C.parseArp = function (text, devices, ifs) {
@@ -2618,19 +2625,24 @@
 			/* ---------------- polling (demand-driven by activeLayout) ---------------- */
 			async function readDeviceRates() {
 				if (!computeNeeds(activeLayout).deviceRates) return;
-				if (Date.now() < st.rateNext) return;
+				if (st.rateInflight || Date.now() < st.rateNext) return;
+				st.rateInflight = true;
 				const generation = st.rateGeneration;
-				const sample = await safe(P.deviceTraffic);
-				if (generation !== st.rateGeneration) return;
-				const now = Date.now();
-				// Responses arriving after the page is hidden cannot establish a baseline.
-				st.rateData = deviceRates.update(document.hidden ? null : sample, now);
-				if (st.rateData) {
-					st.rateSeen = true;
-					st.rateSource = st.rateData.source === 'nftables' ? 'nftables' : '';
+				try {
+					const sample = await safe(P.deviceTraffic);
+					if (generation !== st.rateGeneration) return;
+					const now = Date.now();
+					// Responses arriving after the page is hidden cannot establish a baseline.
+					st.rateData = deviceRates.update(document.hidden ? null : sample, now);
+					if (st.rateData) {
+						st.rateSeen = true;
+						st.rateSource = st.rateData.source === 'nftables' ? 'nftables' : '';
+					}
+					st.rateNext = now + (st.rateData ? Math.max(500, st.rateData.interval * 1000 - 150) : 60000);
+					paintDeviceRates();
+				} finally {
+					st.rateInflight = false;
 				}
-				st.rateNext = now + (st.rateData ? st.rateData.interval : 60) * 1000;
-				paintDeviceRates();
 			}
 			document.addEventListener('visibilitychange', () => {
 				st.rateGeneration++;

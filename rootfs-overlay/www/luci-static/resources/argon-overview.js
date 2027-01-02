@@ -439,9 +439,13 @@ const provider = {
 		})).join('\n');
 	}),
 
-	deviceTraffic: () => fs.read('/proc/net/u60_client_stats')
-		.then((raw) => parseU60ClientStats(raw, u60Cache))
-		.catch(() => getU60State().then((st) => parseU60ClientStats('', st))),
+	deviceTraffic: () => getDashMetrics()
+		.then((m) => (m && m.client_stats)
+			? parseU60ClientStats(m.client_stats, u60Cache)
+			: fs.read('/proc/net/u60_client_stats').then((raw) => parseU60ClientStats(raw, u60Cache)))
+		.catch(() => fs.read('/proc/net/u60_client_stats')
+			.then((raw) => parseU60ClientStats(raw, u60Cache))
+			.catch(() => getU60State().then((st) => parseU60ClientStats('', st)))),
 
 	conntrack: () => Promise.all([
 		fs.read('/proc/sys/net/netfilter/nf_conntrack_count'),
@@ -560,7 +564,7 @@ return baseclass.extend({
 
 		const dashLink = document.querySelector('link[data-carbon-dash]');
 		const dashQueryVer = dashLink && /[?&]v=([^&#]+)/.exec(dashLink.href || '');
-		const ver = (dashQueryVer ? dashQueryVer[1] : encodeURIComponent((window.L && L.env && L.env.resource_version) || 'u60')) + '-4';
+		const ver = (dashQueryVer ? dashQueryVer[1] : encodeURIComponent((window.L && L.env && L.env.resource_version) || 'u60')) + '-5';
 		ensureStylesheet('/luci-static/carbon/dashboard.css?v=' + ver);
 		/* Hide LuCI default #view / h2 immediately while Carbon scripts load to prevent FOUC */
 		document.body.classList.add('cb-has-dash');
